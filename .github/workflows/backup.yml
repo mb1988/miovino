@@ -43,8 +43,13 @@ jobs:
           [ "$(date -u +%d)" = "01" ] || [ "${{ inputs.drill }}" = "true" ] || { echo "Not drill day"; exit 0; }
           npx wrangler d1 create miovino-restore-drill --location weur
           trap 'npx wrangler d1 delete miovino-restore-drill --skip-confirmation' EXIT
-          npx wrangler d1 execute miovino-restore-drill --remote --file backup.sql --yes
-          EXPECTED=$(npx wrangler d1 execute miovino --remote --command "SELECT COUNT(*) AS n FROM records" --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)[0].results[0].n))")
-          GOT=$(npx wrangler d1 execute miovino-restore-drill --remote --command "SELECT COUNT(*) AS n FROM records" --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)[0].results[0].n))")
-          echo "Restore drill: live rows=$EXPECTED, restored rows=$GOT" >> "$GITHUB_STEP_SUMMARY"
+          # The raw dump can't be run as is: a big photo is one statement over D1's 100 KB limit.
+          node scripts/restorable-sql.mjs backup.sql restore.sql
+          npx wrangler d1 execute miovino-restore-drill --remote --file restore.sql --yes
+          # Bytes and type catch a damaged photo that a row count alone would miss.
+          QUERY="SELECT (SELECT COUNT(*) FROM records) || ' records, ' || (SELECT COUNT(*) FROM photos) || ' photos, ' || (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM photos) || ' photo bytes, ' || (SELECT COUNT(*) FROM photos WHERE typeof(data) <> 'blob') || ' not blobs' AS n"
+          read_n() { npx wrangler d1 execute "$1" --remote --command "$QUERY" --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)[0].results[0].n))"; }
+          EXPECTED=$(read_n miovino)
+          GOT=$(read_n miovino-restore-drill)
+          echo "Restore drill: live=$EXPECTED; restored=$GOT" >> "$GITHUB_STEP_SUMMARY"
           [ "$EXPECTED" = "$GOT" ]

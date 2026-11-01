@@ -41,7 +41,12 @@ Cloudflare Worker ── /api/sync   → D1 (wines, bottles, tastings, locations
 2. **Nightly GitHub Action**: `wrangler d1 export` → saved as a private artifact on the repo, kept 90 days (plus one before every production deploy).
 3. **In-app JSON export** (already built): a portable, human-readable copy you own.
 
-Plus a restore drill: once a month, restore the latest export into the preview DB (the Action can do this) to prove backups actually work.
+Plus a restore drill: on the 1st of each month the nightly Action restores that night's export into a throwaway database (`miovino-restore-drill`, deleted afterwards) and compares records and photo bytes with live, to prove backups actually work. Run it on demand from the Database backup workflow with `drill` ticked.
+
+**Restoring from an export:** do not run the raw dump. D1 refuses any statement over 100 KB, and a photo over about 50 KB is one in the dump. Unzip it, then:
+
+1. `node scripts/restorable-sql.mjs backup.sql restore.sql`
+2. `npx wrangler d1 execute <database> --remote --file restore.sql --yes`, where `<database>` is new and empty. For recent damage to live data, use Time Travel first.
 
 ## AI: free by default
 
