@@ -46,7 +46,7 @@ Plus a restore drill: on the 1st of each month the nightly Action restores that 
 **Restoring from an export:** do not run the raw dump. D1 refuses any statement over 100 KB, and a photo over about 50 KB is one in the dump. Unzip it, then:
 
 1. `node scripts/restorable-sql.mjs backup.sql restore.sql`
-2. `npx wrangler d1 execute <database> --remote --file restore.sql --yes`
+2. `npx wrangler d1 execute <database> --remote --file restore.sql --yes`, where `<database>` is new and empty. For recent damage to live data, use Time Travel first.
 
 ## AI: free by default
 
