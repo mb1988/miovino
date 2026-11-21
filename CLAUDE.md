@@ -15,6 +15,7 @@ Live: https://miovino.mb1988.workers.dev (demo at /demo). Node >= 22 (CI uses 24
 - E2E: `npx playwright test` (config `playwright.config.ts`, specs in `e2e/`); filter with `-g "<name>"`
 - DB: `npm run db:migrate:local`; `npm run db:query -- "<sql>"` (remote D1); new migrations go in `migrations/000N_*.sql`
 - Auth: `npm run auth:invite` (one-time passkey link for a new device/host)
+- Cellar (live D1, for the Hub): `npm run cellar -- list [text] | find <text> | drink <wine> [n] | set <wine> <count> | add <wine> [n] | new <producer> <name> <vintage|NV> <type> [n]` (`--date`, `--price`, `--location`, `--as drunk|gifted|lost`, `--dry-run`); writes use the sync upsert (new rev, newer updated_at), so phones pick it up on next sync.
 - Deploy: CI does it on merge to main (`deploy-production`: D1 export backup, migrations, build, `wrangler deploy`). Manual `npm run deploy` exists but is not the normal path. Rollback: `npx wrangler rollback`.
 
 ## Layout

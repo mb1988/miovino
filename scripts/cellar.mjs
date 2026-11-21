@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+// Cellar CLI for the Hub: reads and changes the LIVE cellar (remote D1) from the command line.
+//   npm run cellar -- list [text]                 bottles in the cellar (optionally filtered)
+//   npm run cellar -- find <text>                 matching wines, with cellar/drunk counts
+//   npm run cellar -- drink <wine> [n]            mark n cellar bottles drunk (+ journal entry, like the app)
+//   npm run cellar -- set <wine> <count>          raise (add bottles) or lower (mark extra drunk) to <count>
+//   npm run cellar -- add <wine> [n]              add n bottles to an existing wine
+//   npm run cellar -- new <producer> <name> <vintage|NV> <type> [n]   add a new wine with n bottles
+// Options: --date yyyy-mm-dd (drink/add, default today), --price <£> and --location <name> (add/new),
+//          --as drunk|gifted|lost (set, when lowering), --dry-run (show what would change, write nothing).
+// <wine> = words that must all appear in "producer name vintage" (accents/case ignored), or id:<id prefix>.
+//
+// Why this is safe for sync: every write is the same upsert the Worker's /api/sync runs (next rev,
+// last-write-wins on updated_at), so devices pull it like a change from another phone. updated_at is
+// max(now, old + 1), so it always wins over the copy it was based on; `AND rev = <rev we read>` skips the
+// write if a device changed that record in the meantime (reported, nothing half-applied to that record).
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const DB = 'miovino'
+const WINE_TYPES = ['red', 'white', 'rose', 'sparkling', 'dessert', 'fortified', 'orange']
+const ID = /^[A-Za-z0-9-]{8,64}$/
+
+// ---------- pure helpers (unit-tested in src/lib/cellarCli.test.ts) ----------
+
+/** SQL string literal; wrangler can't bind parameters, so escape quotes ourselves. */
+export function lit(v) {
+  if (v === null || v === undefined) return 'NULL'
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) throw new Error('Bad number')
+    return String(Math.trunc(v))
+  }
+  return `'${String(v).replace(/'/g, "''")}'`
+}
+
+export const norm = (s) =>
+  String(s ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+
+export const label = (w) => `${w.producer} - ${w.name} ${w.vintage ?? 'NV'}`
+
+/** Wines whose "producer name vintage" contains every word of the query, or id:<prefix>. */
+export function matchWines(wines, query) {
+  const q = String(query ?? '').trim()
+  if (!q) return wines
+  if (q.startsWith('id:')) return wines.filter((w) => w.id.startsWith(q.slice(3)))
+  const words = norm(q).split(/\s+/).filter(Boolean)
+  return wines.filter((w) => {
+    const hay = norm(`${w.producer} ${w.name} ${w.vintage ?? 'NV'}`)
+    return words.every((x) => hay.includes(x))
+  })
+}
+
+/**
+ * One upsert, identical to worker/sync.ts plus an optimistic check on the rev we read (null = new record).
+ * `requires` ({kind, id, updatedAt}) makes the write happen only if that other record now has exactly that
+ * updated_at, i.e. our own earlier write in the same batch was kept (so a journal entry never lands alone).
+ */
+export function upsertSql(kind, id, data, updatedAt, expectRev, requires) {
+  if (!ID.test(id)) throw new Error('Bad id')
+  const guard = expectRev == null ? 'records.rev IS NULL' : `records.rev = ${lit(expectRev)}`
+  const need = requires
+    ? `EXISTS (SELECT 1 FROM records WHERE kind = ${lit(requires.kind)} AND id = ${lit(requires.id)} AND updated_at = ${lit(requires.updatedAt)})`
+    : '1'
+  return `INSERT INTO records (kind, id, data, updated_at, deleted, rev) SELECT ${lit(kind)}, ${lit(id)}, ${lit(JSON.stringify(data))}, ${lit(updatedAt)}, 0, (SELECT COALESCE(MAX(rev), 0) + 1 FROM records) WHERE ${need} ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, deleted = excluded.deleted, rev = excluded.rev WHERE excluded.updated_at > records.updated_at AND ${guard};`
+}
+
+/** A timestamp newer than both now and the record's current one. */
+export const bump = (now, old) => Math.max(now, (old ?? 0) + 1)
+
+/**
+ * Plans the writes for marking `n` cellar bottles of `wine` as `status`. Records come from the DB as
+ * {id, rev, updatedAt, data}. A drunk bottle also gets a journal entry (tasting), like the app does.
+ */
+export function planOut(wine, bottles, n, { status = 'drunk', date, now }) {
+  const cellar = bottles.filter((b) => b.data.wineId === wine.id && b.data.status === 'cellar')
+  if (n < 1 || !Number.isInteger(n)) throw new Error('Count must be a whole number of at least 1')
+  if (n > cellar.length) throw new Error(`Only ${cellar.length} bottle(s) of ${label(wine)} in the cellar`)
+  // Bottles without a rack slot go first, so the rack map changes as little as possible.
+  const pick = [...cellar].sort((a, b) => (a.data.slot ? 1 : 0) - (b.data.slot ? 1 : 0)).slice(0, n)
+  const writes = []
+  for (const b of pick) {
+    const ts = bump(now, b.updatedAt)
+    const next = { ...b.data, id: b.id, status, updatedAt: ts }
+    delete next.slot
+    let tasting
+    if (status === 'drunk') {
+      const tid = randomUUID()
+      tasting = { kind: 'tastings', id: tid, rev: null, data: { wineId: wine.id, bottleId: b.id, date, createdAt: now, id: tid, updatedAt: now }, updatedAt: now }
+      tasting.requires = { kind: 'bottles', id: b.id, updatedAt: ts }
+      next.consumedAt = date
+      next.tastingId = tid
+    }
+    writes.push({ kind: 'bottles', id: b.id, rev: b.rev, data: next, updatedAt: ts })
+    if (tasting) writes.push(tasting)
+  }
+  return writes
+}
+
+/** Plans `n` new cellar bottles; purchase/location details copy the newest existing bottle unless given. */
+export function planAdd(wine, bottles, n, { date, now, price, location }) {
+  if (n < 1 || !Number.isInteger(n) || n > 100) throw new Error('Count must be a whole number from 1 to 100')
+  const last = bottles.filter((b) => b.data.wineId === wine.id).sort((a, b) => (b.data.createdAt ?? 0) - (a.data.createdAt ?? 0))[0]?.data
+  const base = { status: 'cellar', wineId: wine.id, createdAt: now, purchaseDate: date }
+  if (price != null) base.purchasePrice = price
+  else if (last?.purchasePrice != null) base.purchasePrice = last.purchasePrice
+  if (location) base.location = location
+  else if (last?.location) base.location = last.location
+  return Array.from({ length: n }, () => {
+    const id = randomUUID()
+    return { kind: 'bottles', id, rev: null, data: { ...base, id, updatedAt: now }, updatedAt: now }
+  })
+}
+
+/** A new wine with the same defaults the app uses. */
+export function newWine({ producer, name, vintage, type, now }) {
+  if (!producer || !name) throw new Error('Producer and name are required')
+  if (!WINE_TYPES.includes(type)) throw new Error(`Type must be one of: ${WINE_TYPES.join(', ')}`)
+  const v = /^nv$/i.test(String(vintage)) ? null : Number(vintage)
+  if (v !== null && !(Number.isInteger(v) && v > 1800 && v < 2200)) throw new Error('Vintage must be a year or NV')
+  const id = randomUUID()
+  return { id, rev: null, updatedAt: now, data: { producer, name, vintage: v, type, grapes: [], bottleSize: 750, external: [], favourite: false, tags: [], createdAt: now, id, updatedAt: now } }
+}
+
+// ---------- D1 access (wrangler, never prints credentials) ----------
+
+function d1(sql) {
+  const bin = join(ROOT, 'node_modules', '.bin', 'wrangler')
+  let out
+  try {
+    out = execFileSync(bin, ['d1', 'execute', DB, '--remote', '--json', '--command', sql], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 })
+  } catch (e) {
+    const msg = String(e.stdout || e.stderr || e.message).split('\n').filter((l) => /error/i.test(l)).slice(0, 3).join(' ')
+    throw new Error(`D1 query failed: ${msg || 'see wrangler login'}`)
+  }
+  return JSON.parse(out.slice(out.indexOf('[')))
+}
+
+function load() {
+  const [res] = d1("SELECT kind, id, rev, updated_at, data FROM records WHERE kind IN ('wines','bottles') AND deleted = 0")
+  const wines = []
+  const bottles = []
+  for (const r of res.results) {
+    const rec = { id: r.id, rev: r.rev, updatedAt: r.updated_at, data: JSON.parse(r.data) }
+    if (r.kind === 'wines') wines.push({ ...rec.data, id: r.id, _rec: rec })
+    else bottles.push(rec)
+  }
+  return { wines, bottles }
+}
+
+/** Runs the writes in one request (D1 runs it as one transaction) and returns how many were kept. */
+function apply(writes) {
+  const sql = writes.map((w) => upsertSql(w.kind, w.id, w.data, w.updatedAt, w.rev, w.requires)).join('\n')
+  const results = d1(sql)
+  return results.reduce((n, r) => n + (r.meta?.changes > 0 ? 1 : 0), 0)
+}
+
+// ---------- CLI ----------
+
+function counts(wine, bottles) {
+  const c = { cellar: 0, drunk: 0, other: 0, locations: new Set() }
+  for (const b of bottles) {
+    if (b.data.wineId !== wine.id) continue
+    if (b.data.status === 'cellar') {
+      c.cellar++
+      if (b.data.location || b.data.slot) c.locations.add([b.data.location, b.data.slot].filter(Boolean).join(' '))
+    } else if (b.data.status === 'drunk') c.drunk++
+    else c.other++
+  }
+  return c
+}
+
+function show(wines, bottles, { onlyCellar }) {
+  const rows = wines
+    .map((w) => ({ w, c: counts(w, bottles) }))
+    .filter((r) => !onlyCellar || r.c.cellar > 0)
+    .sort((a, b) => label(a.w).localeCompare(label(b.w)))
+  for (const { w, c } of rows) {
+    const where = c.locations.size ? `  [${[...c.locations].join(', ')}]` : ''
+    const extra = onlyCellar ? '' : `, drunk ${c.drunk}${c.other ? `, gone ${c.other}` : ''}`
+    console.log(`${c.cellar} bottle(s)  ${label(w)}  (${w.type}${extra})  id:${w.id.slice(0, 8)}${where}`)
+  }
+  const total = rows.reduce((n, r) => n + r.c.cellar, 0)
+  console.log(`-- ${rows.length} wine(s), ${total} bottle(s) in the cellar`)
+}
+
+function one(wines, query) {
+  const m = matchWines(wines, query)
+  if (m.length === 1) return m[0]
+  if (!m.length) throw new Error(`No wine matches "${query}"`)
+  throw new Error(`"${query}" matches ${m.length} wines, be more specific or use id:<prefix>:\n${m.map((w) => `  ${label(w)}  id:${w.id.slice(0, 8)}`).join('\n')}`)
+}
+
+function parseArgs(argv) {
+  const pos = []
+  const opt = {}
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--dry-run') opt.dry = true
+    else if (a.startsWith('--')) opt[a.slice(2)] = argv[++i]
+    else pos.push(a)
+  }
+  return { pos, opt }
+}
+
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })
+const intArg = (s, dflt) => (s === undefined ? dflt : /^\d+$/.test(s) ? Number(s) : NaN)
+
+function commit(writes, dry, what) {
+  if (dry) {
+    console.log(`DRY RUN, nothing written. Planned: ${what} (${writes.length} record change(s)).`)
+    return
+  }
+  const kept = apply(writes)
+  if (kept === writes.length) console.log(`Done: ${what}. Phones pick it up on their next sync.`)
+  else console.log(`WARNING: only ${kept} of ${writes.length} changes were kept (a device changed these bottles at the same time). Check with "find" and retry.`)
+}
+
+export function main(argv) {
+  const { pos, opt } = parseArgs(argv)
+  const [cmd, ...rest] = pos
+  const now = Date.now()
+  const date = opt.date ?? today()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('--date must be yyyy-mm-dd')
+  const price = opt.price === undefined ? undefined : Number(opt.price)
+  if (price !== undefined && !(price >= 0)) throw new Error('--price must be a number')
+
+  if (cmd === 'list' || cmd === 'find') {
+    if (cmd === 'find' && !rest.length) throw new Error('Usage: find <text>')
+    const { wines, bottles } = load()
+    return show(matchWines(wines, rest.join(' ')), bottles, { onlyCellar: cmd === 'list' })
+  }
+  if (cmd === 'drink' || cmd === 'add' || cmd === 'set') {
+    const [query, nStr] = rest
+    if (!query) throw new Error(`Usage: ${cmd} <wine> ${cmd === 'set' ? '<count>' : '[n]'}`)
+    const n = intArg(nStr, cmd === 'set' ? undefined : 1)
+    if (!Number.isInteger(n)) throw new Error('Count must be a whole number')
+    const { wines, bottles } = load()
+    const w = one(wines, query)
+    const have = counts(w, bottles).cellar
+    let writes
+    let what
+    if (cmd === 'drink') {
+      writes = planOut(w, bottles, n, { status: 'drunk', date, now })
+      what = `marked ${n} bottle(s) of ${label(w)} drunk on ${date}, ${have - n} left`
+    } else if (cmd === 'add') {
+      writes = planAdd(w, bottles, n, { date, now, price, location: opt.location })
+      what = `added ${n} bottle(s) of ${label(w)}, ${have + n} in the cellar`
+    } else {
+      const status = opt.as ?? 'drunk'
+      if (!['drunk', 'gifted', 'lost'].includes(status)) throw new Error('--as must be drunk, gifted or lost')
+      if (n === have) return console.log(`Nothing to do: ${label(w)} already has ${have} bottle(s).`)
+      writes = n > have ? planAdd(w, bottles, n - have, { date, now, price, location: opt.location }) : planOut(w, bottles, have - n, { status, date, now })
+      what = `set ${label(w)} from ${have} to ${n} bottle(s)${n < have ? ` (${have - n} marked ${status})` : ''}`
+    }
+    return commit(writes, opt.dry, what)
+  }
+  if (cmd === 'new') {
+    const [producer, name, vintage, type, nStr] = rest
+    const n = intArg(nStr, 1)
+    const wine = newWine({ producer, name, vintage, type, now })
+    const w = { ...wine.data, id: wine.id }
+    const { wines } = load()
+    const dupes = wines.filter((x) => norm(label(x)) === norm(label(w)))
+    if (dupes.length) throw new Error(`${label(w)} already exists (id:${dupes[0].id.slice(0, 8)}); use "add" instead`)
+    const writes = [{ kind: 'wines', ...wine }, ...planAdd(w, [], n, { date, now, price, location: opt.location })]
+    return commit(writes, opt.dry, `added new wine ${label(w)} with ${n} bottle(s)`)
+  }
+  console.log('Usage: npm run cellar -- list [text] | find <text> | drink <wine> [n] | set <wine> <count> | add <wine> [n] | new <producer> <name> <vintage|NV> <type> [n]  [--date yyyy-mm-dd] [--price £] [--location name] [--as drunk|gifted|lost] [--dry-run]')
+  if (cmd) process.exitCode = 2
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2))
+  } catch (e) {
+    console.error(`Error: ${e.message}`)
+    process.exitCode = 1
+  }
+}

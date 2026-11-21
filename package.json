@@ -16,6 +16,7 @@
     "db:query": "wrangler d1 execute miovino --remote --command",
     "cf:types": "wrangler types",
     "auth:invite": "node scripts/auth-invite.mjs",
+    "cellar": "node scripts/cellar.mjs",
     "e2e": "playwright test"
   },
   "dependencies": {
