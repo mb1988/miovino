@@ -89,12 +89,12 @@ export function planOut(wine, bottles, n, { status = 'drunk', date, now }) {
     const ts = bump(now, b.updatedAt)
     const next = { ...b.data, id: b.id, status, updatedAt: ts }
     delete next.slot
+    next.consumedAt = date // the app sets it for drunk, gifted and lost alike (value chart, timeline)
     let tasting
     if (status === 'drunk') {
       const tid = randomUUID()
       tasting = { kind: 'tastings', id: tid, rev: null, data: { wineId: wine.id, bottleId: b.id, date, createdAt: now, id: tid, updatedAt: now }, updatedAt: now }
       tasting.requires = { kind: 'bottles', id: b.id, updatedAt: ts }
-      next.consumedAt = date
       next.tastingId = tid
     }
     writes.push({ kind: 'bottles', id: b.id, rev: b.rev, data: next, updatedAt: ts })
@@ -118,6 +118,13 @@ export function planAdd(wine, bottles, n, { date, now, price, location }) {
   })
 }
 
+/** A location record for a new name, like the app's ensureLocation(); [] if it already exists. */
+export function planLocation(name, locations, now) {
+  if (!name || locations.some((l) => l.data.name === name)) return []
+  const id = randomUUID()
+  return [{ kind: 'locations', id, rev: null, data: { name, order: locations.length, id, updatedAt: now }, updatedAt: now }]
+}
+
 /** A new wine with the same defaults the app uses. */
 export function newWine({ producer, name, vintage, type, now }) {
   if (!producer || !name) throw new Error('Producer and name are required')
@@ -130,34 +137,40 @@ export function newWine({ producer, name, vintage, type, now }) {
 
 // ---------- D1 access (wrangler, never prints credentials) ----------
 
-function d1(sql) {
+function d1(sql, write = false) {
   const bin = join(ROOT, 'node_modules', '.bin', 'wrangler')
   let out
   try {
     out = execFileSync(bin, ['d1', 'execute', DB, '--remote', '--json', '--command', sql], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 })
   } catch (e) {
     const msg = String(e.stdout || e.stderr || e.message).split('\n').filter((l) => /error/i.test(l)).slice(0, 3).join(' ')
-    throw new Error(`D1 query failed: ${msg || 'see wrangler login'}`)
+    throw new Error(`D1 query failed: ${msg || 'see wrangler login'}${write ? '. The change MAY already be saved: run "find" before trying again.' : ''}`)
   }
-  return JSON.parse(out.slice(out.indexOf('[')))
+  try {
+    return JSON.parse(out.slice(out.indexOf('[')))
+  } catch {
+    throw new Error(`Could not read the D1 reply${write ? '. The change MAY already be saved: run "find" before trying again.' : ''}`)
+  }
 }
 
 function load() {
-  const [res] = d1("SELECT kind, id, rev, updated_at, data FROM records WHERE kind IN ('wines','bottles') AND deleted = 0")
+  const [res] = d1("SELECT kind, id, rev, updated_at, data FROM records WHERE kind IN ('wines','bottles','locations') AND deleted = 0")
   const wines = []
   const bottles = []
+  const locations = []
   for (const r of res.results) {
     const rec = { id: r.id, rev: r.rev, updatedAt: r.updated_at, data: JSON.parse(r.data) }
     if (r.kind === 'wines') wines.push({ ...rec.data, id: r.id, _rec: rec })
+    else if (r.kind === 'locations') locations.push(rec)
     else bottles.push(rec)
   }
-  return { wines, bottles }
+  return { wines, bottles, locations }
 }
 
 /** Runs the writes in one request (D1 runs it as one transaction) and returns how many were kept. */
 function apply(writes) {
   const sql = writes.map((w) => upsertSql(w.kind, w.id, w.data, w.updatedAt, w.rev, w.requires)).join('\n')
-  const results = d1(sql)
+  const results = d1(sql, true)
   return results.reduce((n, r) => n + (r.meta?.changes > 0 ? 1 : 0), 0)
 }
 
@@ -197,13 +210,22 @@ function one(wines, query) {
   throw new Error(`"${query}" matches ${m.length} wines, be more specific or use id:<prefix>:\n${m.map((w) => `  ${label(w)}  id:${w.id.slice(0, 8)}`).join('\n')}`)
 }
 
-function parseArgs(argv) {
+const OPTIONS = ['date', 'price', 'location', 'as']
+
+export function parseArgs(argv) {
   const pos = []
   const opt = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry-run') opt.dry = true
-    else if (a.startsWith('--')) opt[a.slice(2)] = argv[++i]
+    else if (a.startsWith('-')) {
+      // Strict: a typo like --dryrun must never fall through to a live write.
+      const k = a.slice(2)
+      if (!a.startsWith('--') || !OPTIONS.includes(k)) throw new Error(`Unknown option ${a} (allowed: --dry-run, ${OPTIONS.map((o) => `--${o}`).join(', ')})`)
+      const v = argv[++i]
+      if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`)
+      opt[k] = v
+    }
     else pos.push(a)
   }
   return { pos, opt }
@@ -230,6 +252,7 @@ export function main(argv) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('--date must be yyyy-mm-dd')
   const price = opt.price === undefined ? undefined : Number(opt.price)
   if (price !== undefined && !(price >= 0)) throw new Error('--price must be a number')
+  const location = opt.location?.trim() || undefined
 
   if (cmd === 'list' || cmd === 'find') {
     if (cmd === 'find' && !rest.length) throw new Error('Usage: find <text>')
@@ -241,7 +264,7 @@ export function main(argv) {
     if (!query) throw new Error(`Usage: ${cmd} <wine> ${cmd === 'set' ? '<count>' : '[n]'}`)
     const n = intArg(nStr, cmd === 'set' ? undefined : 1)
     if (!Number.isInteger(n)) throw new Error('Count must be a whole number')
-    const { wines, bottles } = load()
+    const { wines, bottles, locations } = load()
     const w = one(wines, query)
     const have = counts(w, bottles).cellar
     let writes
@@ -250,13 +273,13 @@ export function main(argv) {
       writes = planOut(w, bottles, n, { status: 'drunk', date, now })
       what = `marked ${n} bottle(s) of ${label(w)} drunk on ${date}, ${have - n} left`
     } else if (cmd === 'add') {
-      writes = planAdd(w, bottles, n, { date, now, price, location: opt.location })
+      writes = [...planAdd(w, bottles, n, { date, now, price, location }), ...planLocation(location, locations, now)]
       what = `added ${n} bottle(s) of ${label(w)}, ${have + n} in the cellar`
     } else {
       const status = opt.as ?? 'drunk'
       if (!['drunk', 'gifted', 'lost'].includes(status)) throw new Error('--as must be drunk, gifted or lost')
       if (n === have) return console.log(`Nothing to do: ${label(w)} already has ${have} bottle(s).`)
-      writes = n > have ? planAdd(w, bottles, n - have, { date, now, price, location: opt.location }) : planOut(w, bottles, have - n, { status, date, now })
+      writes = n > have ? [...planAdd(w, bottles, n - have, { date, now, price, location }), ...planLocation(location, locations, now)] : planOut(w, bottles, have - n, { status, date, now })
       what = `set ${label(w)} from ${have} to ${n} bottle(s)${n < have ? ` (${have - n} marked ${status})` : ''}`
     }
     return commit(writes, opt.dry, what)
@@ -266,10 +289,10 @@ export function main(argv) {
     const n = intArg(nStr, 1)
     const wine = newWine({ producer, name, vintage, type, now })
     const w = { ...wine.data, id: wine.id }
-    const { wines } = load()
+    const { wines, locations } = load()
     const dupes = wines.filter((x) => norm(label(x)) === norm(label(w)))
     if (dupes.length) throw new Error(`${label(w)} already exists (id:${dupes[0].id.slice(0, 8)}); use "add" instead`)
-    const writes = [{ kind: 'wines', ...wine }, ...planAdd(w, [], n, { date, now, price, location: opt.location })]
+    const writes = [{ kind: 'wines', ...wine }, ...planAdd(w, [], n, { date, now, price, location }), ...planLocation(location, locations, now)]
     return commit(writes, opt.dry, `added new wine ${label(w)} with ${n} bottle(s)`)
   }
   console.log('Usage: npm run cellar -- list [text] | find <text> | drink <wine> [n] | set <wine> <count> | add <wine> [n] | new <producer> <name> <vintage|NV> <type> [n]  [--date yyyy-mm-dd] [--price £] [--location name] [--as drunk|gifted|lost] [--dry-run]')

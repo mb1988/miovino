@@ -105,6 +105,25 @@ describe('cellar CLI', () => {
     expect(read(raw, 'tastings')).toHaveLength(0)
   })
 
+  it('gifted/lost bottles get consumedAt (value chart, timeline) but no journal entry', () => {
+    const w = cli.planOut(WINE, [{ id: 'bott-0001-bbbb', rev: 1, updatedAt: 1, data: bottle(1) }], 1, { status: 'lost', date: '2026-11-20', now: 5 })
+    expect(w).toHaveLength(1)
+    expect(w[0].data).toMatchObject({ status: 'lost', consumedAt: '2026-11-20' })
+    expect(w[0].data.tastingId).toBeUndefined()
+  })
+
+  it('rejects unknown or value-less options, so a typo never becomes a live write', () => {
+    expect(() => cli.parseArgs(['drink', 'x', '--dryrun', '2'])).toThrow(/Unknown option/)
+    expect(() => cli.parseArgs(['drink', 'x', '--date'])).toThrow(/needs a value/)
+    expect(cli.parseArgs(['drink', 'x', '2', '--dry-run', '--date', '2026-11-21'])).toEqual({ pos: ['drink', 'x', '2'], opt: { dry: true, date: '2026-11-21' } })
+  })
+
+  it('adds a location record only for a new location name', () => {
+    const locs = [{ id: 'loc-0001-aaaa', rev: 1, updatedAt: 1, data: { name: 'Rack', order: 0 } }]
+    expect(cli.planLocation('Rack', locs, 5)).toEqual([])
+    expect(cli.planLocation('Fridge', locs, 5)[0]).toMatchObject({ kind: 'locations', data: { name: 'Fridge', order: 1 } })
+  })
+
   it('refuses to drink more bottles than are in the cellar', () => {
     expect(() => cli.planOut(WINE, [{ id: 'bott-0001-bbbb', rev: 1, updatedAt: 1, data: bottle(1) }], 2, { date: '2026-11-21', now: 1 })).toThrow(/Only 1/)
   })
