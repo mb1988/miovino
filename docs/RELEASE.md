@@ -113,3 +113,6 @@ A separate Worker (`miovino-andrea`) with its own D1 database, secrets and passk
 - CI does not deploy it. Update by hand from `main`: `npm run deploy:andrea` (migrations, build, deploy).
 - Setup link: `npm run auth:invite -- andrea` (24 h, works once).
 - Not in the nightly backup: D1 Time Travel (7 days) and the in-app JSON export cover it.
+- Always add `--env andrea` to `wrangler secret put` and `wrangler rollback`: without it they act on the main app.
+- Secrets: `SESSION_SECRET` (its own random value, never the main app's), `GEMINI_API_KEY`, optional `OPENROUTER_API_KEY`.
+- With no crons, monthly reminders are never sent and prices are not refreshed daily, although the app's text says so.
