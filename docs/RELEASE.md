@@ -107,3 +107,12 @@ npm run db:query -- "SELECT * FROM price_history LIMIT 20"
 - Work on a branch, open a PR. CI tests it and deploys it to `miovino-preview` (its own database).
 - Merge to `main`: CI backs up the DB, migrates, then deploys production.
 - Something broke? `npx wrangler rollback` (code), or D1 → Time Travel (data).
+
+## Second copy (`andrea` environment)
+A separate Worker (`miovino-andrea`) with its own D1 database, secrets and passkeys, and no crons.
+- CI does not deploy it. Update by hand from `main`: `npm run deploy:andrea` (migrations, build, deploy).
+- Setup link: `npm run auth:invite -- andrea` (24 h, works once).
+- Not in the nightly backup: D1 Time Travel (7 days) and the in-app JSON export cover it.
+- Always add `--env andrea` to `wrangler secret put` and `wrangler rollback`: without it they act on the main app.
+- Secrets: `SESSION_SECRET` (its own random value, never the main app's), `GEMINI_API_KEY`, optional `OPENROUTER_API_KEY`.
+- With no crons, monthly reminders are never sent and prices are not refreshed daily, although the app's text says so.
