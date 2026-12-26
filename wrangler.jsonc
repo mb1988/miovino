@@ -33,6 +33,20 @@
         "GEMINI_MODEL": "gemini-flash-lite-latest",
         "OPENROUTER_MODEL": "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free"
       }
+    },
+    // A second, separate copy with its own database and an empty cellar. CI does not deploy it: `npm run deploy:andrea`.
+    // No crons: the free plan allows 5 per account.
+    "andrea": {
+      "name": "miovino-andrea",
+      "triggers": { "crons": [] },
+      "d1_databases": [{ "binding": "DB", "database_name": "miovino-andrea", "database_id": "bf886e32-3114-4c23-8077-124e81365f8f", "migrations_dir": "migrations" }],
+      "vars": {
+        "ACCESS_TEAM_DOMAIN": "",
+        "ACCESS_AUD": "",
+        "ALLOWED_EMAILS": "",
+        "GEMINI_MODEL": "gemini-flash-latest",
+        "OPENROUTER_MODEL": "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free"
+      }
     }
   }
 }
