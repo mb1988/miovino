@@ -77,6 +77,14 @@ describe('AI providers', () => {
     expect(urls[1]).toContain('gemini-flash-lite-latest')
     expect(urls).toHaveLength(2)
   })
+  it('gives the main model longer for a big job', async () => {
+    const limits = vi.spyOn(AbortSignal, 'timeout')
+    vi.stubGlobal('fetch', async () => gem('Ciao!'))
+    await ai.generateText({ GEMINI_API_KEY: 'g' }, { messages: [{ role: 'user', content: 'hi' }] })
+    await ai.generateText({ GEMINI_API_KEY: 'g' }, { messages: [{ role: 'user', content: 'hi' }], slow: true })
+    expect(limits.mock.calls.map((c) => c[0])).toEqual([20_000, 45_000])
+    limits.mockRestore()
+  })
   it('moves on to OpenRouter when neither Gemini model answers in time', async () => {
     vi.stubGlobal('fetch', async (url: string) => {
       if (url.includes('googleapis')) throw new DOMException('timed out', 'TimeoutError')

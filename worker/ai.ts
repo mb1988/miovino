@@ -35,6 +35,8 @@ export interface AiRequest {
   messages: Turn[]
   maxTokens?: number
   json?: boolean
+  /** A big job (wine list, a batch of wines) that honestly takes a while. */
+  slow?: boolean
 }
 export interface AiAnswer {
   text: string
@@ -79,8 +81,8 @@ interface Provider {
 const TIMEOUT = 60_000
 /** The main Gemini model can hang for minutes when it is overloaded: give up on it sooner and ask the backup. */
 const MAIN_MODEL_TIMEOUT = 20_000
-/** Several photos (a wine list) honestly take longer to read. */
-const MAIN_MODEL_TIMEOUT_MANY = 45_000
+/** Big jobs and several photos honestly take longer. */
+const MAIN_MODEL_TIMEOUT_SLOW = 45_000
 const BACKUP_TIMEOUT = 40_000
 /** Don't move on to another provider once this much time has gone: the owner is waiting at the table. */
 const GIVE_UP_AFTER = 90_000
@@ -290,7 +292,7 @@ function gemini(key: string, model: string): Provider {
       let used = model
       const models = [...new Set([model, GEMINI_BACKUP_MODEL])]
       const images = req.messages.flatMap((m) => partsOf(m.content)).filter((p) => p.type === 'image').length
-      const mainTimeout = images > 1 ? MAIN_MODEL_TIMEOUT_MANY : MAIN_MODEL_TIMEOUT
+      const mainTimeout = req.slow || images > 1 ? MAIN_MODEL_TIMEOUT_SLOW : MAIN_MODEL_TIMEOUT
       for (const [i, m] of models.entries()) {
         used = m
         const another = i < models.length - 1

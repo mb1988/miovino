@@ -144,6 +144,7 @@ ${body.text}` }]
         system: ['You are a sommelier helping the owner of a private wine cellar choose from a restaurant wine list. Their cellar and tasting history follow.', await cellarSnapshot(db)],
         messages: [{ role: 'user', content }],
         maxTokens: 16_000,
+        slow: true,
       },
       WineListSchema,
     )
@@ -188,7 +189,7 @@ export async function handleWindows(req: Request, db: FactsDb, env: AiEnv) {
   }
   if (!ask.length) return json({ windows: known })
   try {
-    const result = await generateJson(env, { messages: [{ role: 'user', content: windowsPrompt(ask, body.lang) }] }, WindowsSchema)
+    const result = await generateJson(env, { messages: [{ role: 'user', content: windowsPrompt(ask, body.lang) }], slow: true }, WindowsSchema)
     const fresh = tidyWindows(ask, result)
     for (const s of fresh) {
       const w = ask.find((x) => x.id === s.id)!
@@ -213,7 +214,7 @@ export async function handleBlends(req: Request, db: FactsDb, env: AiEnv) {
   }
   if (!ask.length) return json({ blends: known })
   try {
-    const fresh = tidyBlends(ask, await generateJson(env, { messages: [{ role: 'user', content: blendsPrompt(ask) }] }, BlendsSchema))
+    const fresh = tidyBlends(ask, await generateJson(env, { messages: [{ role: 'user', content: blendsPrompt(ask) }], slow: true }, BlendsSchema))
     for (const b of fresh) await remember(db, ask.find((w) => w.id === b.id)!, 'blend', { pct: b.pct, source: b.source }, 'blends')
     return json({ blends: [...known, ...fresh] })
   } catch (e) {
