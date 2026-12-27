@@ -109,10 +109,10 @@ npm run db:query -- "SELECT * FROM price_history LIMIT 20"
 - Something broke? `npx wrangler rollback` (code), or D1 → Time Travel (data).
 
 ## Second copy (`andrea` environment)
-A separate Worker (`miovino-andrea`) with its own D1 database, secrets and passkeys, and no crons.
-- CI does not deploy it. Update by hand from `main`: `npm run deploy:andrea` (migrations, build, deploy).
+A separate Worker (`miovino-andrea`) with its own D1 database, login and data, and no crons.
+- CI deploys it after the main app, from the same commit (migrations first). A failed `deploy-andrea` job leaves the main app as it is (the public copy is not published until CI is green). By hand: `npm run deploy:andrea`.
 - Setup link: `npm run auth:invite -- andrea` (24 h, works once).
+- AI: it has no keys. The `SHARED_AI` service binding calls `AiGateway` in the main Worker, which uses its own free Gemini/OpenRouter keys and returns only the answer (never the paid Claude key). Both copies share the daily free limit.
+- Its only secret is `SESSION_SECRET` (its own random value). Always add `--env andrea` to `wrangler secret put` and `wrangler rollback`: without it they act on the main app.
 - Not in the nightly backup: D1 Time Travel (7 days) and the in-app JSON export cover it.
-- Always add `--env andrea` to `wrangler secret put` and `wrangler rollback`: without it they act on the main app.
-- Secrets: `SESSION_SECRET` (its own random value, never the main app's), `GEMINI_API_KEY`, optional `OPENROUTER_API_KEY`.
 - With no crons, monthly reminders are never sent and prices are not refreshed daily, although the app's text says so.

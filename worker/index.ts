@@ -24,6 +24,8 @@ const MAX_PHOTO = 1_500_000 // D1 rows max out at 2 MB; the app sends ~600px JPE
 /** A stale edit that lost last-write-wins must not take the photo with it, so ask the stored record. */
 const DROP_PHOTO = "DELETE FROM photos WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM records WHERE kind = 'wines' AND id = ?1 AND deleted = 0 AND json_extract(data, '$.hasPhoto') = 1)"
 
+export { AiGateway } from './gateway'
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)

@@ -44,5 +44,5 @@ export default defineConfig({
     }),
   ],
   // Unit tests only; e2e/ is run by Playwright.
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  test: { environment: 'node', include: ['src/**/*.test.ts'], alias: { 'cloudflare:workers': new URL('./test/cloudflare-workers.ts', import.meta.url).pathname } },
 })

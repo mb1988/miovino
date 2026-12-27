@@ -34,11 +34,12 @@
         "OPENROUTER_MODEL": "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free"
       }
     },
-    // A second, separate copy with its own database and an empty cellar. CI does not deploy it: `npm run deploy:andrea`.
-    // No crons: the free plan allows 5 per account.
+    // A second, separate copy with its own database and an empty cellar. CI deploys it after the main app.
+    // No crons: the free plan allows 5 per account. No AI keys: SHARED_AI asks the main Worker (worker/gateway.ts).
     "andrea": {
       "name": "miovino-andrea",
       "triggers": { "crons": [] },
+      "services": [{ "binding": "SHARED_AI", "service": "miovino", "entrypoint": "AiGateway" }],
       "d1_databases": [{ "binding": "DB", "database_name": "miovino-andrea", "database_id": "bf886e32-3114-4c23-8077-124e81365f8f", "migrations_dir": "migrations" }],
       "vars": {
         "ACCESS_TEAM_DOMAIN": "",
