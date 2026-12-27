@@ -9,6 +9,9 @@ import { json } from './auth'
  * Providers are tried in that order (or AI_PROVIDERS, e.g. "openrouter,gemini"). A rate limit, outage or an
  * unreadable answer moves on to the next one, so the free tiers back each other up.
  * Plain fetch, no SDKs: keys stay in the Worker and the bundle stays small.
+ *
+ * A second copy of the app can have no keys of its own: its SHARED_AI service binding points at the main Worker's
+ * AiGateway (worker/gateway.ts), which makes the call with its own free keys and sends back only the answer.
  */
 
 export interface AiEnv {
@@ -19,6 +22,7 @@ export interface AiEnv {
   ANTHROPIC_API_KEY?: string
   ANTHROPIC_MODEL?: string
   AI_PROVIDERS?: string
+  SHARED_AI?: SharedAi
 }
 
 export type Part = { type: 'text'; text: string } | { type: 'image'; data: string } // data: base64 JPEG
@@ -55,6 +59,18 @@ export class AiError extends Error {
   }
 }
 
+/** What crosses the binding. Errors travel as data: a thrown AiError would lose its status on the way. */
+export type GatewayReply = { ok: true; answer: AiAnswer } | { ok: false; noKey: true } | { ok: false; noKey?: false; status: number; message: string; daily: boolean }
+export interface SharedAi {
+  generate(provider: ProviderId, req: AiRequest): Promise<GatewayReply>
+}
+
+/** Only the free providers are lent out: the other copy must never spend money on the paid one. */
+const LENT: ProviderId[] = ['gemini', 'openrouter']
+
+/** The lender has no key for this provider: skip it without hiding what the others said. */
+class NoKey extends Error {}
+
 interface Provider {
   id: ProviderId
   call(req: AiRequest): Promise<AiAnswer>
@@ -90,7 +106,35 @@ export function providers(env: AiEnv): Provider[] {
     anthropic: a ? anthropic(a, env.ANTHROPIC_MODEL || 'claude-opus-5-5') : null,
   }
   const order = (env.AI_PROVIDERS || 'gemini,openrouter,anthropic').split(',').map((s) => s.trim()) as ProviderId[]
-  return order.map((id) => all[id]).filter((p): p is Provider => !!p)
+  const own = order.map((id) => all[id]).filter((p): p is Provider => !!p)
+  const shared = env.SHARED_AI
+  if (own.length || !shared) return own
+  return order.filter((id) => LENT.includes(id)).map((id) => borrowed(shared, id))
+}
+
+function borrowed(shared: SharedAi, id: ProviderId): Provider {
+  return {
+    id,
+    async call(req) {
+      const reply = await shared.generate(id, req)
+      if (reply.ok) return reply.answer
+      if (reply.noKey) throw new NoKey()
+      throw new AiError(reply.status, reply.message, reply.daily)
+    },
+  }
+}
+
+/** The lending side (AiGateway): one call to one free provider with this Worker's key. Nothing else is reachable. */
+export async function callForGateway(env: AiEnv, id: ProviderId, req: AiRequest): Promise<GatewayReply> {
+  const provider = LENT.includes(id) ? providers({ ...env, SHARED_AI: undefined }).find((p) => p.id === id) : undefined
+  if (!provider) return { ok: false, noKey: true }
+  try {
+    return { ok: true, answer: await provider.call(req) }
+  } catch (e) {
+    const err = toAiError(e)
+    console.warn(`AI ${id} (shared) failed: ${err.status} ${err.message}`)
+    return { ok: false, status: err.status, message: err.message, daily: err.daily }
+  }
 }
 
 /** Name of the first provider that will be used, or null when AI is off. */
@@ -122,11 +166,12 @@ export async function generateText(env: AiEnv, req: AiRequest): Promise<AiAnswer
       if (answer.text.trim()) return answer
       last = new AiError(502, 'No answer came back. Try again.')
     } catch (e) {
+      if (e instanceof NoKey) continue
       last = toAiError(e)
       console.warn(`AI ${p.id} failed: ${last.status} ${last.message}`)
     }
   }
-  throw last!
+  throw last ?? noAi(env)
 }
 
 /** A JSON answer checked against `schema`. An answer that doesn't fit counts as a failure and the next provider is tried. */
@@ -150,11 +195,12 @@ export async function generateJsonFrom<S extends z.ZodType>(env: AiEnv, req: AiR
       last = new AiError(502, 'The AI answer was incomplete. Try again.')
       console.warn(`AI ${p.id} returned JSON that doesn't fit: ${parsed.error.message.slice(0, 300)}`)
     } catch (e) {
+      if (e instanceof NoKey) continue
       last = toAiError(e)
       console.warn(`AI ${p.id} failed: ${last.status} ${last.message}`)
     }
   }
-  throw last!
+  throw last ?? noAi(env)
 }
 
 export const MINUTE_LIMIT = 'The free AI is busy (its per-minute limit). Try again in a minute.'

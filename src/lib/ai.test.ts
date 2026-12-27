@@ -121,3 +121,28 @@ describe('AI providers', () => {
     expect(ai.parseJson('no json')).toBeUndefined()
   })
 })
+
+describe('a copy that borrows the main app’s AI', () => {
+  const gateway = async (keys: Record<string, string>) => {
+    const { AiGateway } = (await import(/* @vite-ignore */ new URL('../../worker/gateway.ts', import.meta.url).href)) as { AiGateway: new (ctx: unknown, env: unknown) => { generate: (id: string, req: unknown) => Promise<unknown> } }
+    return new AiGateway({}, keys)
+  }
+  const copy = (lender: unknown) => ({ SHARED_AI: lender }) as unknown as Record<string, string>
+
+  it('shows AI as on, and gets the answer without ever seeing the key', async () => {
+    const env = copy(await gateway({ GEMINI_API_KEY: 'secret-key' }))
+    vi.stubGlobal('fetch', async () => gem('Ciao!'))
+    expect(ai.aiProvider(env)).toBe('Google Gemini')
+    const answer = await ai.generateText(env, ask)
+    expect(answer.text).toBe('Ciao!')
+    expect(JSON.stringify(answer)).not.toContain('secret-key')
+  })
+
+  it('passes on the daily limit, falls back like the main app, and never borrows the paid provider', async () => {
+    const lender = await gateway({ GEMINI_API_KEY: 'g', ANTHROPIC_API_KEY: 'paid' })
+    vi.stubGlobal('fetch', async () => new Response('GenerateRequestsPerDay', { status: 429 }))
+    // OpenRouter has no key at the lender: skipped, so Gemini's message is the one shown.
+    await expect(ai.generateText(copy(lender), ask)).rejects.toMatchObject({ status: 429, message: ai.DAILY_LIMIT, daily: true })
+    expect(await lender.generate('anthropic', ask)).toEqual({ ok: false, noKey: true })
+  })
+})
