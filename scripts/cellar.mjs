@@ -6,6 +6,8 @@
 //   npm run cellar -- set <wine> <count>          raise (add bottles) or lower (mark extra drunk) to <count>
 //   npm run cellar -- add <wine> [n]              add n bottles to an existing wine
 //   npm run cellar -- new <producer> <name> <vintage|NV> <type> [n]   add a new wine with n bottles
+//   npm run cellar -- photo <wine> <file.jpg>     add a label photo to a wine that has none (never replaces one).
+//                                                 Resize to about 600 px first, as the app does, and strip EXIF.
 // Options: --date yyyy-mm-dd (drink/add, default today), --price <£> and --location <name> (add/new),
 //          --as drunk|gifted|lost (set, when lowering), --dry-run (show what would change, write nothing).
 // <wine> = words that must all appear in "producer name vintage" (accents/case ignored), or id:<id prefix>.
@@ -16,7 +18,7 @@
 // write if a device changed that record in the meantime (reported, nothing half-applied to that record).
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -135,6 +137,23 @@ export function newWine({ producer, name, vintage, type, now }) {
   return { id, rev: null, updatedAt: now, data: { producer, name, vintage: v, type, grapes: [], bottleSize: 750, external: [], favourite: false, tags: [], createdAt: now, id, updatedAt: now } }
 }
 
+const MAX_PHOTO = 1_500_000 // the Worker's limit
+const PHOTO_CHUNK = 40_000 // bytes per statement: hex doubles it and D1 caps a statement at 100 KB
+
+/**
+ * The statements that store a photo as PUT /api/photo does, in pieces. An existing row is left alone: the insert
+ * does nothing, and the appends only touch the row carrying our own timestamp.
+ */
+export function photoSql(id, bytes, ts) {
+  if (!ID.test(id)) throw new Error('Bad id')
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) throw new Error('The photo must be a JPEG')
+  if (bytes.length > MAX_PHOTO) throw new Error('Photo too large: resize it to about 600 px first')
+  const chunk = (i) => `X'${bytes.subarray(i, i + PHOTO_CHUNK).toString('hex')}'`
+  const out = [`INSERT INTO photos (id, data, updated_at) VALUES (${lit(id)}, ${chunk(0)}, ${lit(ts)}) ON CONFLICT (id) DO NOTHING;`]
+  for (let i = PHOTO_CHUNK; i < bytes.length; i += PHOTO_CHUNK) out.push(`UPDATE photos SET data = CAST(data || ${chunk(i)} AS BLOB) WHERE id = ${lit(id)} AND updated_at = ${lit(ts)};`)
+  return out
+}
+
 // ---------- D1 access (wrangler, never prints credentials) ----------
 
 function d1(sql, write = false) {
@@ -172,6 +191,38 @@ function apply(writes) {
   const sql = writes.map((w) => upsertSql(w.kind, w.id, w.data, w.updatedAt, w.rev, w.requires)).join('\n')
   const results = d1(sql, true)
   return results.reduce((n, r) => n + (r.meta?.changes > 0 ? 1 : 0), 0)
+}
+
+/** Stores the photo, reads it back, then tells devices the wine has one (same order as the app: photo first). */
+function addPhoto(wine, file, dry, now) {
+  const bytes = readFileSync(file)
+  const statements = photoSql(wine.id, bytes, now)
+  const has = () => d1(`SELECT updated_at, hex(data) AS hex FROM photos WHERE id = ${lit(wine.id)}`)[0].results[0]
+  if (wine.hasPhoto || has()) throw new Error(`${label(wine)} already has a photo; it is not replaced`)
+  if (dry) return console.log(`DRY RUN, nothing written. Planned: add a ${Math.round(bytes.length / 1024)} KB photo to ${label(wine)}.`)
+
+  const dir = join(ROOT, 'data') // gitignored
+  const sql = join(dir, '.photo.sql')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(sql, statements.join('\n') + '\n')
+  try {
+    execFileSync(join(ROOT, 'node_modules', '.bin', 'wrangler'), ['d1', 'execute', DB, '--remote', '--file', sql, '--yes'], { cwd: ROOT, stdio: 'ignore' })
+  } finally {
+    rmSync(sql, { force: true })
+  }
+  const undo = () => d1(`DELETE FROM photos WHERE id = ${lit(wine.id)} AND updated_at = ${lit(now)}`, true)
+  const stored = has()
+  if (stored?.updated_at !== now || stored.hex.toLowerCase() !== bytes.toString('hex')) {
+    undo()
+    throw new Error('The photo was not stored correctly; nothing changed. Try again.')
+  }
+  const rec = wine._rec
+  const ts = bump(now, rec.updatedAt)
+  if (!apply([{ kind: 'wines', id: wine.id, rev: rec.rev, data: { ...rec.data, id: wine.id, hasPhoto: true, updatedAt: ts }, updatedAt: ts }])) {
+    undo()
+    throw new Error('A device changed this wine at the same time; nothing changed. Try again.')
+  }
+  console.log(`Done: added a photo to ${label(wine)} (${bytes.length} bytes, read back identical). Phones fetch it on their next sync.`)
 }
 
 // ---------- CLI ----------
@@ -259,6 +310,11 @@ export function main(argv) {
     const { wines, bottles } = load()
     return show(matchWines(wines, rest.join(' ')), bottles, { onlyCellar: cmd === 'list' })
   }
+  if (cmd === 'photo') {
+    const [query, file] = rest
+    if (!query || !file) throw new Error('Usage: photo <wine> <file.jpg>')
+    return addPhoto(one(load().wines, query), file, opt.dry, now)
+  }
   if (cmd === 'drink' || cmd === 'add' || cmd === 'set') {
     const [query, nStr] = rest
     if (!query) throw new Error(`Usage: ${cmd} <wine> ${cmd === 'set' ? '<count>' : '[n]'}`)
@@ -295,7 +351,7 @@ export function main(argv) {
     const writes = [{ kind: 'wines', ...wine }, ...planAdd(w, [], n, { date, now, price, location }), ...planLocation(location, locations, now)]
     return commit(writes, opt.dry, `added new wine ${label(w)} with ${n} bottle(s)`)
   }
-  console.log('Usage: npm run cellar -- list [text] | find <text> | drink <wine> [n] | set <wine> <count> | add <wine> [n] | new <producer> <name> <vintage|NV> <type> [n]  [--date yyyy-mm-dd] [--price £] [--location name] [--as drunk|gifted|lost] [--dry-run]')
+  console.log('Usage: npm run cellar -- list [text] | find <text> | drink <wine> [n] | set <wine> <count> | add <wine> [n] | new <producer> <name> <vintage|NV> <type> [n] | photo <wine> <file.jpg>  [--date yyyy-mm-dd] [--price £] [--location name] [--as drunk|gifted|lost] [--dry-run]')
   if (cmd) process.exitCode = 2
 }
 

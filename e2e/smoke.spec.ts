@@ -118,6 +118,21 @@ test('just drank it after scanning a label', async ({ page }) => {
   await expect(page.getByText('None left in the cellar.')).toBeVisible()
 })
 
+test('a photo can come from the library, not only the camera', async ({ page }) => {
+  await seed(page, { wines: [wine('w1')], bottles: [] })
+  await page.goto('/wine/w1/edit')
+  const jpg = { name: 'label.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }
+  await expect(page.getByRole('button', { name: 'Choose from library' })).toBeVisible()
+  expect(await page.getByTestId('photo-library').getAttribute('capture')).toBeNull()
+  await page.getByTestId('photo-library').setInputFiles(jpg)
+  await expect(page.getByRole('img', { name: 'Label' })).toBeVisible()
+
+  // The camera screen offers the library too, with its buttons on screen, even when the live view isn't available.
+  await page.getByRole('button', { name: 'Retake', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Choose from library' }).last()).toBeInViewport()
+  expect(await page.getByTestId('library-input').getAttribute('capture')).toBeNull()
+})
+
 test('cellar list, search and the monthly card', async ({ page }) => {
   await seed(page, {
     wines: [wine('w1', { drinkTo: new Date().getFullYear() }), wine('w2', { producer: 'Leflaive', name: 'Puligny-Montrachet', type: 'white', drinkFrom: 2024, drinkTo: 2035 })],

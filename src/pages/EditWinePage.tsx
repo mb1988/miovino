@@ -1,4 +1,4 @@
-import { Camera, ImagePlus, Loader2, ScanLine, Trash2, Wand2, Wine as WineIcon } from 'lucide-react'
+import { Camera, ImagePlus, ImageUp, Loader2, ScanLine, Trash2, Wand2, Wine as WineIcon } from 'lucide-react'
 import { t } from '../lib/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -300,8 +300,12 @@ export default function EditWinePage() {
 
   const pickPhoto = async (f?: Blob) => {
     if (!f) return
-    const { blob } = await imageToBase64(f, 600)
-    up({ photo: blob })
+    try {
+      const { blob } = await imageToBase64(f, 600)
+      up({ photo: blob })
+    } catch {
+      setScanMsg(t('That picture couldn’t be opened. Try another one.'))
+    }
   }
 
   if (!loaded) return null
@@ -325,6 +329,9 @@ export default function EditWinePage() {
             <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => setCamera('photo')}>
               <Camera size={14} /> {photoUrl ? t('Retake') : t('Take photo')}
             </Button>
+            <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => fileRef.current?.click()}>
+              <ImageUp size={14} /> {t('Choose from library')}
+            </Button>
             <Button
               variant="secondary"
               className="px-3 py-1.5 text-xs"
@@ -341,7 +348,7 @@ export default function EditWinePage() {
             )}
           </div>
         </div>
-        <input ref={fileRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => pickPhoto(e.target.files?.[0])} />
+        <input ref={fileRef} type="file" accept="image/*" data-testid="photo-library" hidden onChange={(e) => (pickPhoto(e.target.files?.[0]), (e.target.value = ''))} />
       </div>
       {scanMsg && <p className="mb-4 rounded-xl bg-ink-850 p-3 text-sm text-cream-200 ring-1 ring-ink-700">{scanMsg}</p>}
       <LiveCamera

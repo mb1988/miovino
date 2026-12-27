@@ -1,6 +1,6 @@
 import { Camera, ImageUp, Loader2, X } from 'lucide-react'
 import { t } from '../lib/i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 
 /**
  * Full-screen live viewfinder (rear camera). Falls back to the system camera / file picker when
@@ -8,7 +8,9 @@ import { useEffect, useRef, useState } from 'react'
  */
 export function LiveCamera({ open, onClose, onCapture, hint }: { open: boolean; onClose: () => void; onCapture: (photo: Blob) => void; hint?: string }) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
+  // Two pickers: `capture` forces the camera on phones, so the library one must not have it.
+  const libraryRef = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
   const [state, setState] = useState<'starting' | 'live' | 'unavailable'>('starting')
 
   useEffect(() => {
@@ -40,6 +42,15 @@ export function LiveCamera({ open, onClose, onCapture, hint }: { open: boolean; 
 
   if (!open) return null
 
+  const picked = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (f) {
+      onCapture(f)
+      onClose()
+    }
+  }
+
   const shoot = () => {
     const v = videoRef.current
     if (!v || !v.videoWidth) return
@@ -58,7 +69,7 @@ export function LiveCamera({ open, onClose, onCapture, hint }: { open: boolean; 
           <X size={20} />
         </button>
       </div>
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         <video ref={videoRef} playsInline muted className="h-full w-full object-cover" />
         {state === 'live' && <div className="pointer-events-none absolute inset-x-10 inset-y-16 rounded-3xl border-2 border-white/60" />}
         {state === 'starting' && <Loader2 className="absolute animate-spin text-cream-200" size={32} />}
@@ -69,12 +80,12 @@ export function LiveCamera({ open, onClose, onCapture, hint }: { open: boolean; 
         )}
       </div>
       <div className="flex items-center justify-around p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
-        <button onClick={() => fileRef.current?.click()} className="flex flex-col items-center gap-1 text-xs text-cream-200" aria-label={t('Choose from library')}>
+        <button onClick={() => libraryRef.current?.click()} className="flex flex-col items-center gap-1 text-xs text-cream-200" aria-label={t('Choose from library')}>
           <ImageUp size={26} />
           {t('Library')}
         </button>
         <button
-          onClick={state === 'live' ? shoot : () => fileRef.current?.click()}
+          onClick={state === 'live' ? shoot : () => cameraRef.current?.click()}
           aria-label={t('Take photo')}
           className="flex h-20 w-20 items-center justify-center rounded-full border-4 border-white bg-white/20 active:bg-white/40"
         >
@@ -82,21 +93,8 @@ export function LiveCamera({ open, onClose, onCapture, hint }: { open: boolean; 
         </button>
         <span className="w-12" />
       </div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*"
-        capture={state === 'unavailable' ? 'environment' : undefined}
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0]
-          e.target.value = ''
-          if (f) {
-            onCapture(f)
-            onClose()
-          }
-        }}
-      />
+      <input ref={libraryRef} type="file" accept="image/*" data-testid="library-input" hidden onChange={picked} />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={picked} />
     </div>
   )
 }
