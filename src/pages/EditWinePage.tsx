@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { LiveCamera } from '../components/LiveCamera'
 import { Button, Chip, cx, Label, PageHeader, Section } from '../components/ui'
-import { addWineWithBottles, db, logDrunk, today, updateWine } from '../lib/db'
+import { addBottles, addWineWithBottles, db, logDrunk, today, updateWine } from '../lib/db'
 import { useBlobUrl, useCellar, useLocations } from '../lib/hooks'
-import { sameWine } from '../lib/match'
+import { gapsFrom, sameWine } from '../lib/match'
 import { WasItThatBottle } from '../components/WasItThatBottle'
 import { tidyName } from '../lib/importer'
 import { enrich } from '../lib/knowledge'
@@ -234,22 +234,45 @@ export default function EditWinePage() {
     if (canScan && (w.producer || w.name)) void estimatePrice({ id, producer: w.producer, name: w.name, vintage: w.vintage }).catch(() => undefined)
   }
 
-  /** A wine you already have keeps its own details; it only gains a photo or barcode it didn't have. */
-  const fillGaps = async (w: WineWithBottles) => {
-    const barcode = normalizeBarcode(draft.barcode)
-    const patch = { ...(!w.photo && !w.hasPhoto && draft.photo ? { photo: draft.photo, hasPhoto: true } : {}), ...(!w.barcode && barcode ? { barcode } : {}) }
+  /** Saves once; if the write fails, says so and lets you tap again. */
+  const once = async (write: () => Promise<void>) => {
+    if (busy.current) return
+    busy.current = true
+    try {
+      await write()
+    } catch (e) {
+      busy.current = false
+      setError(t('Could not save: {reason}', { reason: (e as Error).message }))
+    }
+  }
+
+  /** A wine you already have keeps its own details; what you typed only fills the gaps. */
+  const fillGaps = async (w: WineWithBottles, typed: Partial<Wine>) => {
+    const patch = gapsFrom(w, typed)
     if (Object.keys(patch).length) await updateWine(w.id, patch)
   }
 
   /** "Just drank it": straight into the journal, then on to the tasting screen. */
   const drank = async (existing?: WineWithBottles) => {
     const wine = readWine()
-    if (!wine || busy.current) return
-    busy.current = true
-    if (existing) await fillGaps(existing)
-    const { wineId, tastingId } = await logDrunk(existing?.id ?? { ...wine, favourite: false, tags: [] }, bottleDetails(), Math.max(0, bottles.count - 1))
-    if (!existing) lookUpPrice(wineId, wine)
-    nav(`/wine/${wineId}/drink?tasting=${tastingId}`, { replace: true })
+    if (!wine) return
+    await once(async () => {
+      if (existing) await fillGaps(existing, wine)
+      const { wineId, tastingId } = await logDrunk(existing?.id ?? { ...wine, favourite: false, tags: [] }, bottleDetails(), Math.max(0, bottles.count - 1))
+      if (!existing) lookUpPrice(wineId, wine)
+      nav(`/wine/${wineId}/drink?tasting=${tastingId}`, { replace: true })
+    })
+  }
+
+  /** It was a bottle already in the cellar: the usual drink screen; any extra bottles typed are still added. */
+  const thatOne = async (w: WineWithBottles) => {
+    const wine = readWine()
+    if (!wine) return
+    await once(async () => {
+      await fillGaps(w, wine)
+      if (bottles.count > 1) await addBottles(w.id, bottles.count - 1, bottleDetails())
+      nav(`/wine/${w.id}/drink`, { replace: true })
+    })
   }
 
   const justDrankIt = () => {
@@ -262,16 +285,17 @@ export default function EditWinePage() {
 
   const save = async () => {
     const wine = readWine()
-    if (!wine || busy.current) return
-    busy.current = true
-    if (editId != null) {
-      await updateWine(editId, { ...wine, needsReview: undefined })
-      nav(`/wine/${editId}`, { replace: true })
-    } else {
-      const id = await addWineWithBottles({ ...wine, favourite: false, tags: [] }, Math.max(0, bottles.count), bottleDetails())
-      lookUpPrice(id, wine)
-      nav(`/wine/${id}`, { replace: true })
-    }
+    if (!wine) return
+    await once(async () => {
+      if (editId != null) {
+        await updateWine(editId, { ...wine, needsReview: undefined })
+        nav(`/wine/${editId}`, { replace: true })
+      } else {
+        const id = await addWineWithBottles({ ...wine, favourite: false, tags: [] }, Math.max(0, bottles.count), bottleDetails())
+        lookUpPrice(id, wine)
+        nav(`/wine/${id}`, { replace: true })
+      }
+    })
   }
 
   const pickPhoto = async (f?: Blob) => {
@@ -483,9 +507,9 @@ export default function EditWinePage() {
       <WasItThatBottle
         wine={asking}
         onClose={() => setAsking(undefined)}
-        onYes={async () => {
-          await fillGaps(asking!)
-          nav(`/wine/${asking!.id}/drink`, { replace: true })
+        onYes={() => {
+          setAsking(undefined)
+          void thatOne(asking!)
         }}
         onNo={() => {
           setAsking(undefined)

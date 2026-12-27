@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from '../lib/i18n'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Button, Chip, cx, Label, PageHeader, StarInput } from '../components/ui'
-import { drinkBottle, today, updateTasting } from '../lib/db'
+import { drinkBottle, neverInCellar, today, undoDrunk, updateTasting } from '../lib/db'
 import { useWine } from '../lib/hooks'
 import { classicPairing } from '../lib/pairing'
 import { addWish, wishFromWine } from '../lib/wishlist'
@@ -58,12 +58,17 @@ export default function DrinkPage() {
     nav(`/wine/${id}`, { replace: true })
   }
 
+  const undo = async () => {
+    const gone = await undoDrunk(tastingId!)
+    nav(gone ? '/' : `/wine/${id}`, { replace: true })
+  }
+
   return (
     <div>
       <PageHeader title={t('Cheers! 🍷')} subtitle={`${wine.producer} · ${wine.name} ${wine.vintage ?? 'NV'}`} back />
 
       <div className="space-y-6">
-        {logged && <p className="rounded-xl bg-ink-850 p-3 text-sm text-cream-200 ring-1 ring-ink-700">{t('Saved to your journal. Add your rating and notes.')}</p>}
+        {logged && neverInCellar(logged, wine.bottles) && <p className="rounded-xl bg-ink-850 p-3 text-sm text-cream-200 ring-1 ring-ink-700">{t('Saved to your journal. Add your rating and notes.')}</p>}
 
         {!tastingId && locations.length > 1 && (
           <div>
@@ -150,7 +155,12 @@ export default function DrinkPage() {
           <Button className="w-full py-3.5 text-base" onClick={save} disabled={tastingId ? !logged : inCellar.length === 0}>
             {tastingId ? t('Save to journal') : t('Save & mark bottle as drunk')}
           </Button>
-          {!tastingId && <p className="mt-2 text-center text-xs text-cream-500">{inCellar.length - 1} bottle(s) will remain</p>}
+          {logged && neverInCellar(logged, wine.bottles) && (
+              <button type="button" className="mt-1 w-full py-2 text-sm text-cream-400 underline" onClick={undo}>
+                {t('I didn’t drink it — remove this entry')}
+              </button>
+            )}
+            {!tastingId && <p className="mt-2 text-center text-xs text-cream-500">{inCellar.length - 1} bottle(s) will remain</p>}
         </div>
       </div>
     </div>

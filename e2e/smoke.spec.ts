@@ -68,8 +68,19 @@ test('just drank it: straight to the journal, never a cellar bottle', async ({ p
   await page.getByPlaceholder('Opened up after 30 min. Black cherry, leather, cedar…').fill('Tar and roses.')
   await page.getByRole('button', { name: 'Save to journal' }).click()
   await expect(page.getByText('None left in the cellar.')).toBeVisible()
+  await page.getByRole('link', { name: 'Edit entry' }).click()
+  await expect(page.getByPlaceholder('Opened up after 30 min. Black cherry, leather, cedar…')).toHaveValue('Tar and roses.')
+  await page.getByRole('button', { name: 'Save to journal' }).click()
   await page.getByRole('link', { name: 'Journal' }).click()
   await expect(page.getByText('“Tar and roses.”')).toHaveCount(1)
+})
+
+test('just drank it by mistake: the entry can be removed', async ({ page }) => {
+  await page.goto('/add/manual')
+  await page.getByPlaceholder('e.g. Giacomo Fenocchio').fill('Vietti')
+  await page.getByRole('button', { name: 'Just drank it' }).click()
+  await page.getByRole('button', { name: /remove this entry/ }).click()
+  await expect(page.getByText('Your private digital wine cellar. Let\'s fill it.')).toBeVisible()
 })
 
 test('just drank it, already in the cellar: asks whether it was that bottle', async ({ page }) => {

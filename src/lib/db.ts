@@ -202,6 +202,29 @@ export async function logDrunk(
   })
 }
 
+/** True for an entry made by "Just drank it": its bottle was created together with it, so it never was in the cellar. */
+export const neverInCellar = (tasting: Tasting, bottles: Bottle[]) => bottles.some((b) => b.id === tasting.bottleId && b.createdAt === tasting.createdAt)
+
+/**
+ * Takes back a "Just drank it" tap: removes the entry and its bottle, and the wine too if that tap created it
+ * and nothing else is on it. Returns true if the wine went.
+ */
+export async function undoDrunk(tastingId: string, database: MioVinoDB = db): Promise<boolean> {
+  return database.transaction('rw', database.wines, database.bottles, database.tastings, async () => {
+    const tasting = await database.tastings.get(tastingId)
+    if (!tasting) return false
+    const bottle = tasting.bottleId ? await database.bottles.get(tasting.bottleId) : undefined
+    if (!bottle || !neverInCellar(tasting, [bottle])) return false
+    await database.tastings.delete(tastingId)
+    await database.bottles.delete(bottle.id!)
+    const wine = await database.wines.get(tasting.wineId)
+    const left = (await database.bottles.where('wineId').equals(tasting.wineId).count()) + (await database.tastings.where('wineId').equals(tasting.wineId).count())
+    if (!wine || wine.createdAt !== tasting.createdAt || left > 0) return false
+    await database.wines.delete(wine.id!)
+    return true
+  })
+}
+
 /** Fills in a journal entry that already exists; its bottle's "drunk on" date follows. */
 export async function updateTasting(id: string, patch: Omit<Tasting, 'id' | 'wineId' | 'bottleId' | 'createdAt'>, database: MioVinoDB = db) {
   await database.transaction('rw', database.bottles, database.tastings, async () => {

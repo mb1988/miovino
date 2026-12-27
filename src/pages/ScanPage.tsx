@@ -32,9 +32,14 @@ export default function ScanPage() {
   const drank = async (w: WineWithBottles) => {
     if (busy.current) return
     busy.current = true
-    if (barcode) await updateWine(w.id, { barcode })
-    const { tastingId } = await logDrunk(w.id)
-    nav(`/wine/${w.id}/drink?tasting=${tastingId}`, { replace: true })
+    try {
+      if (barcode) await updateWine(w.id, { barcode })
+      const { tastingId } = await logDrunk(w.id)
+      nav(`/wine/${w.id}/drink?tasting=${tastingId}`, { replace: true })
+    } catch (e) {
+      busy.current = false
+      setPhase({ k: 'error', msg: t('Could not save: {reason}', { reason: (e as Error).message }) })
+    }
   }
 
   const onFile = async (f?: Blob) => {
