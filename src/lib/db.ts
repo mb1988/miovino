@@ -181,6 +181,38 @@ export async function drinkBottle(wineId: string, tasting: Omit<Tasting, 'id' | 
 }
 
 /**
+ * "Just drank it": a bottle that never shows in the cellar. It is saved as drunk with its journal entry in one step,
+ * on a wine you already have (its id) or a new one. `spare` extra bottles go into the cellar.
+ */
+export async function logDrunk(
+  target: string | Omit<Wine, 'id' | 'createdAt' | 'updatedAt'>,
+  bottle: Partial<Omit<Bottle, 'id' | 'wineId'>> = {},
+  spare = 0,
+  database: MioVinoDB = db,
+): Promise<{ wineId: string; tastingId: string }> {
+  return database.transaction('rw', database.wines, database.bottles, database.tastings, database.locations, async () => {
+    const ts = now()
+    const date = today()
+    const wineId = typeof target === 'string' ? target : ((await database.wines.add({ ...target, createdAt: ts } as Wine)) as string)
+    const bottleId = (await database.bottles.add({ ...bottle, location: undefined, wineId, status: 'drunk', consumedAt: date, createdAt: ts })) as string
+    const tastingId = (await database.tastings.add({ wineId, bottleId, date, createdAt: ts })) as string
+    await database.bottles.update(bottleId, { tastingId })
+    if (spare > 0) await addBottles(wineId, spare, bottle, database)
+    return { wineId, tastingId }
+  })
+}
+
+/** Fills in a journal entry that already exists; its bottle's "drunk on" date follows. */
+export async function updateTasting(id: string, patch: Omit<Tasting, 'id' | 'wineId' | 'bottleId' | 'createdAt'>, database: MioVinoDB = db) {
+  await database.transaction('rw', database.bottles, database.tastings, async () => {
+    const tasting = await database.tastings.get(id)
+    if (!tasting) return
+    await database.tastings.update(id, patch)
+    if (tasting.bottleId) await database.bottles.update(tasting.bottleId, { consumedAt: patch.date })
+  })
+}
+
+/**
  * One-time move from the first local database (numeric ids) to this one (UUIDs).
  * Runs on startup; does nothing if there is no old database or the new one already has data.
  */

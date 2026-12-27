@@ -1,9 +1,10 @@
 import { Camera, ImageUp, KeyRound, Loader2, Plus, Wine as WineIcon } from 'lucide-react'
 import { t } from '../lib/i18n'
 import { useRef, useState } from 'react'
+import { WasItThatBottle } from '../components/WasItThatBottle'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Bottle, Button, PageHeader } from '../components/ui'
-import { addBottles, updateWine } from '../lib/db'
+import { addBottles, logDrunk, updateWine } from '../lib/db'
 import { useCellar } from '../lib/hooks'
 import { matchCellar } from '../lib/match'
 import type { LabelResult } from '../lib/scanner'
@@ -24,6 +25,17 @@ export default function ScanPage() {
   const [camOpen, setCamOpen] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const [phase, setPhase] = useState<Phase>({ k: 'idle' })
+  const [asking, setAsking] = useState<WineWithBottles>()
+  const busy = useRef(false) // a double tap must not log two bottles
+
+  /** Another bottle of a wine you have, drunk without ever being in the cellar. */
+  const drank = async (w: WineWithBottles) => {
+    if (busy.current) return
+    busy.current = true
+    if (barcode) await updateWine(w.id, { barcode })
+    const { tastingId } = await logDrunk(w.id)
+    nav(`/wine/${w.id}/drink?tasting=${tastingId}`, { replace: true })
+  }
 
   const onFile = async (f?: Blob) => {
     if (!f) return
@@ -134,14 +146,9 @@ export default function ScanPage() {
                   >
                     <Plus size={14} /> {t('Bottle')}
                   </Button>
-                  {w.inCellar > 0 && (
-                    <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={async () => {
-                      if (barcode) await updateWine(w.id, { barcode })
-                      nav(`/wine/${w.id}/drink`, { replace: true })
-                    }}>
-                      <WineIcon size={14} /> {t('Drink')}
-                    </Button>
-                  )}
+                  <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => (w.inCellar > 0 ? setAsking(w) : drank(w))}>
+                    <WineIcon size={14} /> {t('Just drank it')}
+                  </Button>
                 </div>
               </div>
             ))}
@@ -149,6 +156,18 @@ export default function ScanPage() {
           <Button variant="secondary" className="mt-4 w-full" onClick={() => nav('/add/manual', { state: withBarcode(labelToDraft(phase.result, phase.thumb)), replace: true })}>
             {t('No — it\'s a different wine')}
           </Button>
+          <WasItThatBottle
+            wine={asking}
+            onClose={() => setAsking(undefined)}
+            onYes={async () => {
+              if (barcode) await updateWine(asking!.id, { barcode })
+              nav(`/wine/${asking!.id}/drink`, { replace: true })
+            }}
+            onNo={() => {
+              setAsking(undefined)
+              void drank(asking!)
+            }}
+          />
         </div>
       )}
     </div>

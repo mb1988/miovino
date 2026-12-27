@@ -2,6 +2,12 @@ import { sameWineKey } from './importer'
 import { normalizeText } from './knowledge'
 import type { WineWithBottles } from './types'
 
+/** The wine you already have with the same producer, name and vintage, preferring one with bottles in the cellar. */
+export function sameWine(cellar: WineWithBottles[], w: { producer: string; name: string; vintage: number | null }) {
+  const key = sameWineKey(w)
+  return cellar.filter((c) => sameWineKey(c) === key).sort((a, b) => b.inCellar - a.inCellar)[0]
+}
+
 /** Finds wines in the cellar that look like the scanned label (exact key first, then fuzzy token overlap). */
 export function matchCellar(cellar: WineWithBottles[], r: { producer: string; name: string; vintage: number | null }) {
   const key = sameWineKey(r)
