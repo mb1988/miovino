@@ -188,6 +188,7 @@ export const IT: Record<string, string> = {
   'No, another bottle': 'No, un’altra bottiglia',
   'Saved to your journal. Add your rating and notes.': 'Salvata nel diario. Aggiungi voto e note.',
   'Save to journal': 'Salva nel diario',
+  'That picture couldn’t be opened. Try another one.': 'Impossibile aprire questa immagine. Provane un’altra.',
   'Could not save: {reason}': 'Salvataggio non riuscito: {reason}',
   'I didn’t drink it — remove this entry': 'Non l’ho bevuta — rimuovi questa voce',
   'Edit entry': 'Modifica voce',

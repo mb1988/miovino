@@ -1,4 +1,4 @@
-import { Camera, ImagePlus, Loader2, ScanLine, Trash2, Wand2, Wine as WineIcon } from 'lucide-react'
+import { Camera, ImagePlus, ImageUp, Loader2, ScanLine, Trash2, Wand2, Wine as WineIcon } from 'lucide-react'
 import { t } from '../lib/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -131,6 +131,8 @@ export default function EditWinePage() {
   const busy = useRef(false) // a double tap must not log two bottles
   const [draft, setDraft] = useState<WineDraft>(() => ({ ...EMPTY, ...state.draft }))
   const [loaded, setLoaded] = useState(editId == null)
+  // The wine has a photo on the server that this device may not have downloaded yet.
+  const [keptPhoto, setKeptPhoto] = useState(false)
   const [initialMarket, setInitialMarket] = useState<number>()
   const [initialMarketDate, setInitialMarketDate] = useState<string>()
   const [bottles, setBottles] = useState({ count: 1, location: '', price: '', date: today(), seller: '' })
@@ -179,6 +181,7 @@ export default function EditWinePage() {
       if (w) {
         setDraft(fromWine(w))
         setInitialMarket(w.marketPrice)
+        setKeptPhoto(!!w.hasPhoto)
         setInitialMarketDate(w.marketPriceDate)
       }
       setLoaded(true)
@@ -217,7 +220,7 @@ export default function EditWinePage() {
       marketPriceDate: num(draft.marketPrice) == null ? undefined : num(draft.marketPrice) === initialMarket ? initialMarketDate : today(),
       external: draft.external,
       photo: draft.photo,
-      hasPhoto: !!draft.photo,
+      hasPhoto: !!draft.photo || keptPhoto,
     }
   }
 
@@ -300,8 +303,13 @@ export default function EditWinePage() {
 
   const pickPhoto = async (f?: Blob) => {
     if (!f) return
-    const { blob } = await imageToBase64(f, 600)
-    up({ photo: blob })
+    setScanMsg('')
+    try {
+      const { blob } = await imageToBase64(f, 600)
+      up({ photo: blob })
+    } catch {
+      setScanMsg(t('That picture couldn’t be opened. Try another one.'))
+    }
   }
 
   if (!loaded) return null
@@ -325,6 +333,9 @@ export default function EditWinePage() {
             <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => setCamera('photo')}>
               <Camera size={14} /> {photoUrl ? t('Retake') : t('Take photo')}
             </Button>
+            <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => fileRef.current?.click()}>
+              <ImageUp size={14} /> {t('Choose from library')}
+            </Button>
             <Button
               variant="secondary"
               className="px-3 py-1.5 text-xs"
@@ -335,13 +346,13 @@ export default function EditWinePage() {
               {scanning ? <Loader2 size={14} className="animate-spin" /> : <ScanLine size={14} />} Scan label
             </Button>
             {photoUrl && (
-              <Button variant="ghost" className="px-3 py-1.5 text-xs" aria-label={t('Remove photo')} onClick={() => up({ photo: undefined })}>
+              <Button variant="ghost" className="px-3 py-1.5 text-xs" aria-label={t('Remove photo')} onClick={() => (up({ photo: undefined }), setKeptPhoto(false))}>
                 <Trash2 size={14} />
               </Button>
             )}
           </div>
         </div>
-        <input ref={fileRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => pickPhoto(e.target.files?.[0])} />
+        <input ref={fileRef} type="file" accept="image/*" data-testid="photo-library" hidden onChange={(e) => (pickPhoto(e.target.files?.[0]), (e.target.value = ''))} />
       </div>
       {scanMsg && <p className="mb-4 rounded-xl bg-ink-850 p-3 text-sm text-cream-200 ring-1 ring-ink-700">{scanMsg}</p>}
       <LiveCamera

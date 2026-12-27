@@ -142,4 +142,19 @@ describe('cellar CLI', () => {
     expect(run(raw, [{ kind: 'wines', ...w }])).toBe(1)
     expect(() => cli.newWine({ producer: 'X', name: 'Y', vintage: 2019, type: 'blue', now: 1 })).toThrow(/Type/)
   })
+
+  it('stores a photo in pieces, byte for byte, and never over an existing one', () => {
+    const raw = freshDb()
+    const jpeg = Buffer.alloc(100_000, 7)
+    jpeg.set([0xff, 0xd8, 0xff])
+    const store = (bytes: Buffer, ts: number) => {
+      const statements: string[] = cli.photoSql(WINE.id, bytes, ts)
+      expect(Math.max(...statements.map((s) => s.length))).toBeLessThan(100_000)
+      for (const s of statements) raw.exec(s)
+      return Buffer.from((raw.prepare('SELECT data FROM photos WHERE id = ?').get(WINE.id) as { data: Uint8Array }).data)
+    }
+    expect(store(jpeg, 1000).equals(jpeg)).toBe(true)
+    expect(store(Buffer.from([0xff, 0xd8, 0xff, 1]), 2000).equals(jpeg)).toBe(true)
+    expect(() => cli.photoSql(WINE.id, Buffer.from('not a photo'), 1)).toThrow('JPEG')
+  })
 })
