@@ -206,6 +206,8 @@ Answers to the owner's questions
 
 **Status 2026-10-15:** feature-complete. App moved to `miovino.mb1988.workers.dev` (Cloudflare subdomain changed, PR #51); owner signed in again there with a fresh invite (passkeys are tied to the hostname). Market value tracking deployed. Next: owner uses the app for 2–3 weeks and lists annoyances; fix those first. Owner to-dos left: `RESEND_API_KEY` (item 4, optional). Own domain: not for now. If PDF/website import fails on an older iPhone, try the pdfjs legacy build.
 
+6. [x] **Just drank it** (from real use): after a label scan or manual add, a bottle can go straight to the journal as drunk, without ever being in the cellar; if that wine is in the cellar, the app asks whether it was that bottle.
+
 ### Later, only if wanted
 Partner/shared cellar; wishlist price alerts (paid feed).
 

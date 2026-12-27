@@ -57,6 +57,67 @@ test('add a wine by hand, drink a bottle, find it in the journal', async ({ page
   await expect(page.getByText('“Tar and roses.”')).toBeVisible()
 })
 
+test('just drank it: straight to the journal, never a cellar bottle', async ({ page }) => {
+  await page.goto('/add/manual')
+  await page.getByPlaceholder('e.g. Giacomo Fenocchio').fill('Vietti')
+  await page.getByPlaceholder('e.g. Barolo Villero').fill('Barolo Castiglione')
+  await page.locator('select').first().selectOption('2019')
+  await page.getByRole('button', { name: 'Just drank it' }).click()
+  await expect(page.getByText('Saved to your journal. Add your rating and notes.')).toBeVisible()
+  await page.getByRole('button', { name: '4 stars', exact: true }).click()
+  await page.getByPlaceholder('Opened up after 30 min. Black cherry, leather, cedar…').fill('Tar and roses.')
+  await page.getByRole('button', { name: 'Save to journal' }).click()
+  await expect(page.getByText('None left in the cellar.')).toBeVisible()
+  await page.getByRole('link', { name: 'Edit entry' }).click()
+  await expect(page.getByPlaceholder('Opened up after 30 min. Black cherry, leather, cedar…')).toHaveValue('Tar and roses.')
+  await page.getByRole('button', { name: 'Save to journal' }).click()
+  await page.getByRole('link', { name: 'Journal' }).click()
+  await expect(page.getByText('“Tar and roses.”')).toHaveCount(1)
+})
+
+test('just drank it by mistake: the entry can be removed', async ({ page }) => {
+  await page.goto('/add/manual')
+  await page.getByPlaceholder('e.g. Giacomo Fenocchio').fill('Vietti')
+  await page.getByRole('button', { name: 'Just drank it' }).click()
+  await page.getByRole('button', { name: /remove this entry/ }).click()
+  await expect(page.getByText('Your private digital wine cellar. Let\'s fill it.')).toBeVisible()
+})
+
+test('just drank it, already in the cellar: asks whether it was that bottle', async ({ page }) => {
+  await seed(page, { wines: [wine('w1')], bottles: [{ id: 'b1', wineId: 'w1', status: 'cellar', createdAt: now, updatedAt: now }] })
+  const drankAgain = async () => {
+    await page.goto('/add/manual')
+    await page.getByPlaceholder('e.g. Giacomo Fenocchio').fill('Gaja')
+    await page.getByPlaceholder('e.g. Barolo Villero').fill('Barbaresco')
+    await page.locator('select').first().selectOption('2016')
+    await page.getByRole('button', { name: 'Just drank it' }).click()
+    await expect(page.getByRole('dialog', { name: 'Was it the bottle in your cellar?' })).toBeVisible()
+  }
+
+  await drankAgain()
+  expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).include('[role=dialog]').analyze()).violations).toEqual([])
+  await page.getByRole('button', { name: 'No, another bottle' }).click()
+  await page.getByRole('button', { name: 'Save to journal' }).click()
+  await expect(page.getByRole('button', { name: /Drink a bottle/ })).toBeVisible() // the cellar bottle is still there
+
+  await drankAgain()
+  await page.getByRole('button', { name: 'Yes, that one' }).click()
+  await page.getByRole('button', { name: /Save & mark bottle as drunk/ }).click()
+  await expect(page.getByText('None left in the cellar.')).toBeVisible()
+})
+
+test('just drank it after scanning a label', async ({ page }) => {
+  await page.route('**/api/health', (route) => route.fulfill({ json: { ok: true, authenticated: true, devices: 1, scan: true, ai: 'Google Gemini' } }))
+  await page.route('**/api/scan', (route) => route.fulfill({ json: { result: { isWineLabel: true, producer: 'Gaja', name: 'Barbaresco', vintage: 2016, type: 'red', grapes: [], confidence: 'high' } } }))
+  await seed(page, { wines: [wine('w1')], bottles: [] })
+  await page.goto('/add/scan')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.locator('input[type=file]').setInputFiles({ name: 'label.png', mimeType: 'image/png', buffer: png })
+  await page.getByRole('button', { name: 'Just drank it' }).click()
+  await page.getByRole('button', { name: 'Save to journal' }).click()
+  await expect(page.getByText('None left in the cellar.')).toBeVisible()
+})
+
 test('cellar list, search and the monthly card', async ({ page }) => {
   await seed(page, {
     wines: [wine('w1', { drinkTo: new Date().getFullYear() }), wine('w2', { producer: 'Leflaive', name: 'Puligny-Montrachet', type: 'white', drinkFrom: 2024, drinkTo: 2035 })],

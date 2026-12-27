@@ -218,15 +218,18 @@ export default function WinePage() {
           </div>
         ) : (
           <div className="space-y-2">
-            {wine.tastings.map((t) => (
-              <div key={t.id} className="card p-4">
+            {wine.tastings.map((entry) => (
+              <div key={entry.id} className="card p-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium text-cream-50">{fmtDate(t.date)}</span>
-                  <Stars value={t.rating} />
+                  <span className="text-sm font-medium text-cream-50">{fmtDate(entry.date)}</span>
+                  <Stars value={entry.rating} />
                 </div>
-                <p className="mt-0.5 text-xs text-cream-400">{[t.occasion, t.company && `with ${t.company}`, t.food && `🍽 ${t.food}`].filter(Boolean).join(' · ')}</p>
-                {t.notes && <p className="mt-2 text-sm text-cream-100">“{t.notes}”</p>}
-                {t.buyAgain && <p className="mt-2 text-xs text-cream-300">Buy again: {{ yes: '❤️ Yes', maybe: '😐 Maybe', no: '❌ No' }[t.buyAgain]}</p>}
+                <p className="mt-0.5 text-xs text-cream-400">{[entry.occasion, entry.company && `with ${entry.company}`, entry.food && `🍽 ${entry.food}`].filter(Boolean).join(' · ')}</p>
+                {entry.notes && <p className="mt-2 text-sm text-cream-100">“{entry.notes}”</p>}
+                {entry.buyAgain && <p className="mt-2 text-xs text-cream-300">Buy again: {{ yes: '❤️ Yes', maybe: '😐 Maybe', no: '❌ No' }[entry.buyAgain]}</p>}
+                <Link to={`/wine/${wine.id}/drink?tasting=${entry.id}`} className="mt-2 inline-block text-xs text-wine-300 underline">
+                  {t('Edit entry')}
+                </Link>
               </div>
             ))}
           </div>

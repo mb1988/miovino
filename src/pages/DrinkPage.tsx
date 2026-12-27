@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { t } from '../lib/i18n'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Button, Chip, cx, Label, PageHeader, StarInput } from '../components/ui'
-import { drinkBottle, today } from '../lib/db'
+import { drinkBottle, neverInCellar, today, undoDrunk, updateTasting } from '../lib/db'
 import { useWine } from '../lib/hooks'
 import { classicPairing } from '../lib/pairing'
 import { addWish, wishFromWine } from '../lib/wishlist'
@@ -22,26 +22,45 @@ export default function DrinkPage() {
   const [buyAgain, setBuyAgain] = useState<BuyAgain>()
   const [bottleId, setBottleId] = useState<string | undefined>(sp.get('bottle') ?? undefined)
 
+  // "Just drank it" already made the journal entry: this screen then fills it in.
+  const tastingId = sp.get('tasting')
+  const logged = wine?.tastings.find((x) => x.id === tastingId)
+  const filled = useRef(false)
+  useEffect(() => {
+    if (!logged || filled.current) return
+    filled.current = true
+    setDate(logged.date)
+    setRating(logged.rating)
+    setOccasion(logged.occasion)
+    setCompany(logged.company ?? '')
+    setFood(logged.food ?? '')
+    setNotes(logged.notes ?? '')
+    setBuyAgain(logged.buyAgain)
+  }, [logged])
+
   if (!wine) return null
   const inCellar = wine.bottles.filter((b) => b.status === 'cellar')
   const locations = [...new Set(inCellar.map((b) => b.location ?? ''))]
 
   const save = async () => {
-    await drinkBottle(
-      id,
-      {
-        date,
-        rating,
-        occasion,
-        company: company.trim() || undefined,
-        food: food.trim() || undefined,
-        notes: notes.trim() || undefined,
-        buyAgain,
-      },
-      bottleId,
-    )
+    const entry = {
+      date,
+      rating,
+      occasion,
+      company: company.trim() || undefined,
+      food: food.trim() || undefined,
+      notes: notes.trim() || undefined,
+      buyAgain,
+    }
+    if (tastingId) await updateTasting(tastingId, entry)
+    else await drinkBottle(id, entry, bottleId)
     if (buyAgain === 'yes') await addWish(wishFromWine(wine, 'Buy again'))
     nav(`/wine/${id}`, { replace: true })
+  }
+
+  const undo = async () => {
+    const gone = await undoDrunk(tastingId!)
+    nav(gone ? '/' : `/wine/${id}`, { replace: true })
   }
 
   return (
@@ -49,7 +68,9 @@ export default function DrinkPage() {
       <PageHeader title={t('Cheers! 🍷')} subtitle={`${wine.producer} · ${wine.name} ${wine.vintage ?? 'NV'}`} back />
 
       <div className="space-y-6">
-        {locations.length > 1 && (
+        {logged && neverInCellar(logged, wine.bottles) && <p className="rounded-xl bg-ink-850 p-3 text-sm text-cream-200 ring-1 ring-ink-700">{t('Saved to your journal. Add your rating and notes.')}</p>}
+
+        {!tastingId && locations.length > 1 && (
           <div>
             <Label>{t('Which bottle?')}</Label>
             <div className="flex flex-wrap gap-1.5">
@@ -131,10 +152,15 @@ export default function DrinkPage() {
         </div>
 
         <div className="pb-[max(env(safe-area-inset-bottom),0.75rem)] sticky bottom-0 -mx-4 bg-gradient-to-t from-ink-900 via-ink-900 to-transparent px-4 pt-6">
-          <Button className="w-full py-3.5 text-base" onClick={save} disabled={inCellar.length === 0}>
-            {t('Save & mark bottle as drunk')}
+          <Button className="w-full py-3.5 text-base" onClick={save} disabled={tastingId ? !logged : inCellar.length === 0}>
+            {tastingId ? t('Save to journal') : t('Save & mark bottle as drunk')}
           </Button>
-          <p className="mt-2 text-center text-xs text-cream-500">{inCellar.length - 1} bottle(s) will remain</p>
+          {logged && neverInCellar(logged, wine.bottles) && (
+              <button type="button" className="mt-1 w-full py-2 text-sm text-cream-400 underline" onClick={undo}>
+                {t('I didn’t drink it — remove this entry')}
+              </button>
+            )}
+            {!tastingId && <p className="mt-2 text-center text-xs text-cream-500">{inCellar.length - 1} bottle(s) will remain</p>}
         </div>
       </div>
     </div>

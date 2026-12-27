@@ -181,6 +181,61 @@ export async function drinkBottle(wineId: string, tasting: Omit<Tasting, 'id' | 
 }
 
 /**
+ * "Just drank it": a bottle that never shows in the cellar. It is saved as drunk with its journal entry in one step,
+ * on a wine you already have (its id) or a new one. `spare` extra bottles go into the cellar.
+ */
+export async function logDrunk(
+  target: string | Omit<Wine, 'id' | 'createdAt' | 'updatedAt'>,
+  bottle: Partial<Omit<Bottle, 'id' | 'wineId'>> = {},
+  spare = 0,
+  database: MioVinoDB = db,
+): Promise<{ wineId: string; tastingId: string }> {
+  return database.transaction('rw', database.wines, database.bottles, database.tastings, database.locations, async () => {
+    const ts = now()
+    const date = today()
+    const wineId = typeof target === 'string' ? target : ((await database.wines.add({ ...target, createdAt: ts } as Wine)) as string)
+    const bottleId = (await database.bottles.add({ ...bottle, location: undefined, wineId, status: 'drunk', consumedAt: date, createdAt: ts })) as string
+    const tastingId = (await database.tastings.add({ wineId, bottleId, date, createdAt: ts })) as string
+    await database.bottles.update(bottleId, { tastingId })
+    if (spare > 0) await addBottles(wineId, spare, bottle, database)
+    return { wineId, tastingId }
+  })
+}
+
+/** True for an entry made by "Just drank it": its bottle was created together with it, so it never was in the cellar. */
+export const neverInCellar = (tasting: Tasting, bottles: Bottle[]) => bottles.some((b) => b.id === tasting.bottleId && b.createdAt === tasting.createdAt)
+
+/**
+ * Takes back a "Just drank it" tap: removes the entry and its bottle, and the wine too if that tap created it
+ * and nothing else is on it. Returns true if the wine went.
+ */
+export async function undoDrunk(tastingId: string, database: MioVinoDB = db): Promise<boolean> {
+  return database.transaction('rw', database.wines, database.bottles, database.tastings, async () => {
+    const tasting = await database.tastings.get(tastingId)
+    if (!tasting) return false
+    const bottle = tasting.bottleId ? await database.bottles.get(tasting.bottleId) : undefined
+    if (!bottle || !neverInCellar(tasting, [bottle])) return false
+    await database.tastings.delete(tastingId)
+    await database.bottles.delete(bottle.id!)
+    const wine = await database.wines.get(tasting.wineId)
+    const left = (await database.bottles.where('wineId').equals(tasting.wineId).count()) + (await database.tastings.where('wineId').equals(tasting.wineId).count())
+    if (!wine || wine.createdAt !== tasting.createdAt || left > 0) return false
+    await database.wines.delete(wine.id!)
+    return true
+  })
+}
+
+/** Fills in a journal entry that already exists; its bottle's "drunk on" date follows. */
+export async function updateTasting(id: string, patch: Omit<Tasting, 'id' | 'wineId' | 'bottleId' | 'createdAt'>, database: MioVinoDB = db) {
+  await database.transaction('rw', database.bottles, database.tastings, async () => {
+    const tasting = await database.tastings.get(id)
+    if (!tasting) return
+    await database.tastings.update(id, patch)
+    if (tasting.bottleId) await database.bottles.update(tasting.bottleId, { consumedAt: patch.date })
+  })
+}
+
+/**
  * One-time move from the first local database (numeric ids) to this one (UUIDs).
  * Runs on startup; does nothing if there is no old database or the new one already has data.
  */

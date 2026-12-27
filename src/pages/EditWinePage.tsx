@@ -1,11 +1,13 @@
-import { Camera, ImagePlus, Loader2, ScanLine, Trash2, Wand2 } from 'lucide-react'
+import { Camera, ImagePlus, Loader2, ScanLine, Trash2, Wand2, Wine as WineIcon } from 'lucide-react'
 import { t } from '../lib/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { LiveCamera } from '../components/LiveCamera'
 import { Button, Chip, cx, Label, PageHeader, Section } from '../components/ui'
-import { addWineWithBottles, db, today, updateWine } from '../lib/db'
-import { useBlobUrl, useLocations } from '../lib/hooks'
+import { addBottles, addWineWithBottles, db, logDrunk, today, updateWine } from '../lib/db'
+import { useBlobUrl, useCellar, useLocations } from '../lib/hooks'
+import { gapsFrom, sameWine } from '../lib/match'
+import { WasItThatBottle } from '../components/WasItThatBottle'
 import { tidyName } from '../lib/importer'
 import { enrich } from '../lib/knowledge'
 import { normalizeBarcode } from '../lib/barcode'
@@ -14,7 +16,7 @@ import { useCanScan } from '../lib/sync'
 import { estimatePrice } from '../lib/priceMemory'
 import { blendProblem, grapesText, parseGrapes, type GrapePct } from '../shared/blend'
 import type { LabelResult } from '../lib/scanner'
-import { WINE_TYPE_LABEL, WINE_TYPES, type ExternalInfo, type Wine, type WineType } from '../lib/types'
+import { WINE_TYPE_LABEL, WINE_TYPES, type ExternalInfo, type Wine, type WineType, type WineWithBottles } from '../lib/types'
 
 export interface WineDraft {
   producer: string
@@ -124,6 +126,9 @@ export default function EditWinePage() {
   const nav = useNavigate()
   const state = (useLocation().state ?? {}) as AddState
   const locations = useLocations()
+  const cellar = useCellar()
+  const [asking, setAsking] = useState<WineWithBottles>()
+  const busy = useRef(false) // a double tap must not log two bottles
   const [draft, setDraft] = useState<WineDraft>(() => ({ ...EMPTY, ...state.draft }))
   const [loaded, setLoaded] = useState(editId == null)
   const [initialMarket, setInitialMarket] = useState<number>()
@@ -184,12 +189,13 @@ export default function EditWinePage() {
   const guess = enrich(draft.producer, `${draft.name} ${draft.appellation}`)
   const canAutofill = guess && (!draft.country || !draft.region || !draft.grapes)
 
-  const save = async () => {
-    if (!draft.producer.trim() && !draft.name.trim()) return setError('Give it at least a producer or a name.')
+  /** The form as a wine, or nothing (with a message) if it can't be saved yet. */
+  const readWine = () => {
+    if (!draft.producer.trim() && !draft.name.trim()) return void setError('Give it at least a producer or a name.')
     const blend = parseGrapes(draft.grapes)
-    if (blendProblem(blend.pct)) return setError(t('The grape percentages add up to more than 100%.'))
+    if (blendProblem(blend.pct)) return void setError(t('The grape percentages add up to more than 100%.'))
     const vintage = draft.vintage.trim().toUpperCase() === 'NV' || draft.vintage.trim() === '' ? null : int(draft.vintage) ?? null
-    const wine = {
+    return {
       producer: tidyName(draft.producer),
       name: draft.name.trim(),
       vintage,
@@ -213,21 +219,83 @@ export default function EditWinePage() {
       photo: draft.photo,
       hasPhoto: !!draft.photo,
     }
-    if (editId != null) {
-      await updateWine(editId, { ...wine, needsReview: undefined })
-      nav(`/wine/${editId}`, { replace: true })
-    } else {
-      const id = await addWineWithBottles({ ...wine, favourite: false, tags: [] }, Math.max(0, bottles.count), {
-        location: bottles.location.trim() || undefined,
-        purchasePrice: num(bottles.price),
-        purchaseDate: bottles.date || undefined,
-        seller: bottles.seller.trim() || undefined,
-      })
-      // Look up its typical UK price once in the background, so value today and price history start straight away.
-      // The server remembers it (and won't ask the AI again for 30 days); a failure is fine, it's only a nicety.
-      if (canScan && (wine.producer || wine.name)) void estimatePrice({ id, producer: wine.producer, name: wine.name, vintage: wine.vintage }).catch(() => undefined)
-      nav(`/wine/${id}`, { replace: true })
+  }
+
+  const bottleDetails = () => ({
+    location: bottles.location.trim() || undefined,
+    purchasePrice: num(bottles.price),
+    purchaseDate: bottles.date || undefined,
+    seller: bottles.seller.trim() || undefined,
+  })
+
+  // Look up its typical UK price once in the background, so value today and price history start straight away.
+  // The server remembers it (and won't ask the AI again for 30 days); a failure is fine, it's only a nicety.
+  const lookUpPrice = (id: string, w: { producer: string; name: string; vintage: number | null }) => {
+    if (canScan && (w.producer || w.name)) void estimatePrice({ id, producer: w.producer, name: w.name, vintage: w.vintage }).catch(() => undefined)
+  }
+
+  /** Saves once; if the write fails, says so and lets you tap again. */
+  const once = async (write: () => Promise<void>) => {
+    if (busy.current) return
+    busy.current = true
+    try {
+      await write()
+    } catch (e) {
+      busy.current = false
+      setError(t('Could not save: {reason}', { reason: (e as Error).message }))
     }
+  }
+
+  /** A wine you already have keeps its own details; what you typed only fills the gaps. */
+  const fillGaps = async (w: WineWithBottles, typed: Partial<Wine>) => {
+    const patch = gapsFrom(w, typed)
+    if (Object.keys(patch).length) await updateWine(w.id, patch)
+  }
+
+  /** "Just drank it": straight into the journal, then on to the tasting screen. */
+  const drank = async (existing?: WineWithBottles) => {
+    const wine = readWine()
+    if (!wine) return
+    await once(async () => {
+      if (existing) await fillGaps(existing, wine)
+      const { wineId, tastingId } = await logDrunk(existing?.id ?? { ...wine, favourite: false, tags: [] }, bottleDetails(), Math.max(0, bottles.count - 1))
+      if (!existing) lookUpPrice(wineId, wine)
+      nav(`/wine/${wineId}/drink?tasting=${tastingId}`, { replace: true })
+    })
+  }
+
+  /** It was a bottle already in the cellar: the usual drink screen; any extra bottles typed are still added. */
+  const thatOne = async (w: WineWithBottles) => {
+    const wine = readWine()
+    if (!wine) return
+    await once(async () => {
+      await fillGaps(w, wine)
+      if (bottles.count > 1) await addBottles(w.id, bottles.count - 1, bottleDetails())
+      nav(`/wine/${w.id}/drink`, { replace: true })
+    })
+  }
+
+  const justDrankIt = () => {
+    const wine = readWine()
+    if (!wine) return
+    const existing = sameWine(cellar ?? [], wine)
+    if (existing?.inCellar) setAsking(existing)
+    else void drank(existing)
+  }
+
+  const save = async () => {
+    const wine = readWine()
+    if (!wine) return
+    await once(async () => {
+      if (editId != null) {
+        await updateWine(editId, { ...wine, needsReview: undefined })
+        nav(`/wine/${editId}`, { replace: true })
+      } else {
+        const id = await addWineWithBottles({ ...wine, favourite: false, tags: [] }, Math.max(0, bottles.count), bottleDetails())
+        lookUpPrice(id, wine)
+        nav(`/wine/${id}`, { replace: true })
+      }
+    })
   }
 
   const pickPhoto = async (f?: Blob) => {
@@ -436,11 +504,29 @@ export default function EditWinePage() {
         </Section>
       )}
 
+      <WasItThatBottle
+        wine={asking}
+        onClose={() => setAsking(undefined)}
+        onYes={() => {
+          setAsking(undefined)
+          void thatOne(asking!)
+        }}
+        onNo={() => {
+          setAsking(undefined)
+          void drank(asking)
+        }}
+      />
+
       {error && <p className="mb-3 text-sm text-rose-300">{error}</p>}
       <div className="pb-[max(env(safe-area-inset-bottom),0.75rem)] sticky bottom-0 -mx-4 bg-gradient-to-t from-ink-900 via-ink-900 to-transparent px-4 pt-6">
         <Button className={cx('w-full py-3.5 text-base')} onClick={save}>
           {editId != null ? t('Save changes') : t('Add to cellar')}
         </Button>
+        {editId == null && (
+          <Button variant="secondary" className="mt-2 w-full py-3 text-base" onClick={justDrankIt} disabled={!cellar}>
+            <WineIcon size={18} /> {t('Just drank it')}
+          </Button>
+        )}
       </div>
     </div>
   )
