@@ -77,6 +77,11 @@ interface Provider {
 }
 
 const TIMEOUT = 60_000
+/** The main Gemini model can hang for minutes when it is overloaded: give up on it sooner and ask the backup. */
+const MAIN_MODEL_TIMEOUT = 20_000
+/** Several photos (a wine list) honestly take longer to read. */
+const MAIN_MODEL_TIMEOUT_MANY = 45_000
+const BACKUP_TIMEOUT = 40_000
 /** Don't move on to another provider once this much time has gone: the owner is waiting at the table. */
 const GIVE_UP_AFTER = 90_000
 
@@ -251,7 +256,7 @@ function toAiError(e: unknown): AiError {
 async function httpError(provider: ProviderId, res: Response): Promise<AiError> {
   const body = await res.text().catch((e: Error) => `(body unreadable: ${e.message})`)
   // Diagnostics for the logs (never includes the key): what exactly did the provider send back?
-  console.warn(`AI ${provider} HTTP ${res.status} type=${res.headers.get('content-type')} len=${body.length} server=${res.headers.get('server')} body=${body.slice(0, 500).replace(/s+/g, ' ')}`)
+  console.warn(`AI ${provider} HTTP ${res.status} type=${res.headers.get('content-type')} len=${body.length} server=${res.headers.get('server')} body=${body.slice(0, 500).replace(/\s+/g, ' ')}`)
   const detail = body.slice(0, 300)
   const name = PROVIDER_NAMES[provider]
   // Google names the quota it hit (e.g. "GenerateRequestsPerDayPerProjectPerModel-FreeTier"); OpenRouter says "free-models-per-day".
@@ -271,7 +276,7 @@ async function httpError(provider: ProviderId, res: Response): Promise<AiError> 
   return new AiError(502, `${name} error ${res.status}${detail ? `: ${detail}` : ''}`)
 }
 
-// When the main model is overloaded (503), rate-limited (429) or gone (404), try Google's lighter model before
+// When the main model is overloaded (503, or no answer), rate-limited (429) or gone (404), try Google's lighter model before
 // leaving Gemini: it usually has room, and is much quicker than falling back to another provider.
 export const GEMINI_BACKUP_MODEL = 'gemini-flash-lite-latest'
 const GEMINI_RETRY = new Set([404, 429, 503])
@@ -283,9 +288,19 @@ function gemini(key: string, model: string): Provider {
     async call(req) {
       let res: Response | undefined
       let used = model
-      for (const m of [...new Set([model, GEMINI_BACKUP_MODEL])]) {
+      const models = [...new Set([model, GEMINI_BACKUP_MODEL])]
+      const images = req.messages.flatMap((m) => partsOf(m.content)).filter((p) => p.type === 'image').length
+      const mainTimeout = images > 1 ? MAIN_MODEL_TIMEOUT_MANY : MAIN_MODEL_TIMEOUT
+      for (const [i, m] of models.entries()) {
         used = m
-        res = await geminiFetch(key, m, req)
+        const another = i < models.length - 1
+        try {
+          res = await geminiFetch(key, m, req, models.length === 1 ? TIMEOUT : another ? mainTimeout : BACKUP_TIMEOUT)
+        } catch (e) {
+          if (!another || toAiError(e).status !== 504) throw e
+          console.warn(`AI gemini ${m} did not answer in time; trying the next Gemini model`)
+          continue
+        }
         if (res.ok || !GEMINI_RETRY.has(res.status)) break
         console.warn(`AI gemini ${m} answered ${res.status}; trying the next Gemini model`)
       }
@@ -302,11 +317,11 @@ function gemini(key: string, model: string): Provider {
   }
 }
 
-function geminiFetch(key: string, model: string, req: AiRequest) {
+function geminiFetch(key: string, model: string, req: AiRequest, timeout: number) {
   return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    signal: AbortSignal.timeout(TIMEOUT),
+    signal: AbortSignal.timeout(timeout),
     body: JSON.stringify({
       ...(req.system?.length ? { systemInstruction: { parts: req.system.map((text) => ({ text })) } } : {}),
       contents: req.messages.map((m) => ({
@@ -322,7 +337,7 @@ function geminiFetch(key: string, model: string, req: AiRequest) {
 // Named free chat models that read images, tried in order by OpenRouter itself ("models" fallback list).
 // Not "openrouter/free": that router can pick a safety-classifier model, which answers "User safety: safe"
 // instead of the question.
-export const OPENROUTER_MODELS = 'google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free'
+export const OPENROUTER_MODELS = 'google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free'
 
 /** A safety classifier's verdict instead of an answer (e.g. "User Safety: safe\nResponse Safety: safe"). */
 export function isSafetyVerdict(text: string) {

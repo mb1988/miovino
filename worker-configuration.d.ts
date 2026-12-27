@@ -7,7 +7,7 @@ interface __BaseEnv_Env {
 	ACCESS_AUD: "";
 	ALLOWED_EMAILS: "";
 	GEMINI_MODEL: "gemini-flash-lite-latest" | "gemini-flash-latest";
-	OPENROUTER_MODEL: "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free";
+	OPENROUTER_MODEL: "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free";
 	ALLOW_NO_AUTH: string;
 }
 declare namespace Cloudflare {
@@ -20,7 +20,7 @@ declare namespace Cloudflare {
 		ACCESS_AUD: "";
 		ALLOWED_EMAILS: "";
 		GEMINI_MODEL: "gemini-flash-lite-latest";
-		OPENROUTER_MODEL: "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,google/gemma-4-26b-a4b-it:free";
+		OPENROUTER_MODEL: "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free";
 		ALLOW_NO_AUTH: string;
 	}
 	interface Env extends __BaseEnv_Env {}

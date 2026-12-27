@@ -43,7 +43,7 @@ describe('AI providers', () => {
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       urls.push(url)
       if (url.includes('googleapis')) return new Response('quota', { status: 429 })
-      expect(JSON.parse(String(init.body))).toMatchObject({ model: 'google/gemma-4-31b-it:free', models: ['google/gemma-4-31b-it:free', 'qwen/qwen3.8-27b:free', 'google/gemma-4-26b-a4b-it:free'] })
+      expect(JSON.parse(String(init.body))).toMatchObject({ model: 'google/gemma-4-31b-it:free', models: ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'google/gemma-4-26b-a4b-it:free'] })
       return router('Sure: {"name": "Barolo", "year": 2019} enjoy')
     })
     const out = await ai.generateJson({ GEMINI_API_KEY: 'g', OPENROUTER_API_KEY: 'o' }, ask, Schema)
@@ -65,6 +65,26 @@ describe('AI providers', () => {
     expect(urls.map((u) => u.split('/models/')[1])).toEqual(['gemini-flash-latest:generateContent', 'gemini-flash-lite-latest:generateContent'])
   })
 
+  it("asks Gemini's lighter model when the main one does not answer in time", async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url)
+      if (url.includes('gemini-flash-latest')) throw new DOMException('timed out', 'TimeoutError')
+      return gem('Ciao!')
+    })
+    const r = await ai.generateText({ GEMINI_API_KEY: 'g' }, { messages: [{ role: 'user', content: 'hi' }] })
+    expect(r.text).toBe('Ciao!')
+    expect(urls[1]).toContain('gemini-flash-lite-latest')
+    expect(urls).toHaveLength(2)
+  })
+  it('moves on to OpenRouter when neither Gemini model answers in time', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('googleapis')) throw new DOMException('timed out', 'TimeoutError')
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'from backup' } }] }))
+    })
+    const r = await ai.generateText({ GEMINI_API_KEY: 'g', OPENROUTER_API_KEY: 'o' }, { messages: [{ role: 'user', content: 'hi' }] })
+    expect(r.text).toBe('from backup')
+  })
   it('treats an answer that does not fit the schema as a failure, and reports the last error', async () => {
     vi.stubGlobal('fetch', async (url: string) => (url.includes('googleapis') ? gem('{"name": 42}') : new Response('slow down', { status: 429 })))
     await expect(ai.generateJson({ GEMINI_API_KEY: 'g', OPENROUTER_API_KEY: 'o' }, ask, Schema)).rejects.toMatchObject({ status: 429 })
