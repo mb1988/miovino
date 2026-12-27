@@ -21,6 +21,9 @@ const DAILY_CRON = '30 3 * * *'
 const PHOTO_ID = /^[A-Za-z0-9-]{8,64}$/
 const MAX_PHOTO = 1_500_000 // D1 rows max out at 2 MB; the app sends ~600px JPEGs
 
+/** A stale edit that lost last-write-wins must not take the photo with it, so ask the stored record. */
+const DROP_PHOTO = "DELETE FROM photos WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM records WHERE kind = 'wines' AND id = ?1 AND deleted = 0 AND json_extract(data, '$.hasPhoto') = 1)"
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url)
@@ -45,9 +48,9 @@ export default {
       if (url.pathname === '/api/sync' && req.method === 'POST') {
         const body = validate(await req.json())
         const res = await sync(env.DB as unknown as Db, body)
-        // A wine that no longer has a photo: drop the stored image.
+        // A wine that no longer has a photo: drop the stored image (unless a newer copy of the wine says it has one).
         const dropped = body.changes.filter((c) => c.kind === 'wines' && (c.deleted || c.data?.hasPhoto === false)).map((c) => c.id)
-        if (dropped.length) await env.DB.batch(dropped.map((id) => env.DB.prepare('DELETE FROM photos WHERE id = ?1').bind(id)))
+        if (dropped.length) await env.DB.batch(dropped.map((id) => env.DB.prepare(DROP_PHOTO).bind(id)))
         return json(res)
       }
 

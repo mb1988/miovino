@@ -131,6 +131,8 @@ export default function EditWinePage() {
   const busy = useRef(false) // a double tap must not log two bottles
   const [draft, setDraft] = useState<WineDraft>(() => ({ ...EMPTY, ...state.draft }))
   const [loaded, setLoaded] = useState(editId == null)
+  // The wine has a photo on the server that this device may not have downloaded yet.
+  const [keptPhoto, setKeptPhoto] = useState(false)
   const [initialMarket, setInitialMarket] = useState<number>()
   const [initialMarketDate, setInitialMarketDate] = useState<string>()
   const [bottles, setBottles] = useState({ count: 1, location: '', price: '', date: today(), seller: '' })
@@ -179,6 +181,7 @@ export default function EditWinePage() {
       if (w) {
         setDraft(fromWine(w))
         setInitialMarket(w.marketPrice)
+        setKeptPhoto(!!w.hasPhoto)
         setInitialMarketDate(w.marketPriceDate)
       }
       setLoaded(true)
@@ -217,7 +220,7 @@ export default function EditWinePage() {
       marketPriceDate: num(draft.marketPrice) == null ? undefined : num(draft.marketPrice) === initialMarket ? initialMarketDate : today(),
       external: draft.external,
       photo: draft.photo,
-      hasPhoto: !!draft.photo,
+      hasPhoto: !!draft.photo || keptPhoto,
     }
   }
 
@@ -300,6 +303,7 @@ export default function EditWinePage() {
 
   const pickPhoto = async (f?: Blob) => {
     if (!f) return
+    setScanMsg('')
     try {
       const { blob } = await imageToBase64(f, 600)
       up({ photo: blob })
@@ -342,7 +346,7 @@ export default function EditWinePage() {
               {scanning ? <Loader2 size={14} className="animate-spin" /> : <ScanLine size={14} />} Scan label
             </Button>
             {photoUrl && (
-              <Button variant="ghost" className="px-3 py-1.5 text-xs" aria-label={t('Remove photo')} onClick={() => up({ photo: undefined })}>
+              <Button variant="ghost" className="px-3 py-1.5 text-xs" aria-label={t('Remove photo')} onClick={() => (up({ photo: undefined }), setKeptPhoto(false))}>
                 <Trash2 size={14} />
               </Button>
             )}

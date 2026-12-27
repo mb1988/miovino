@@ -196,33 +196,44 @@ function apply(writes) {
 /** Stores the photo, reads it back, then tells devices the wine has one (same order as the app: photo first). */
 function addPhoto(wine, file, dry, now) {
   const bytes = readFileSync(file)
-  const statements = photoSql(wine.id, bytes, now)
+  photoSql(wine.id, bytes, now) // fail early on a bad file
   const has = () => d1(`SELECT updated_at, hex(data) AS hex FROM photos WHERE id = ${lit(wine.id)}`)[0].results[0]
-  if (wine.hasPhoto || has()) throw new Error(`${label(wine)} already has a photo; it is not replaced`)
+  const same = (row) => row.hex.toLowerCase() === bytes.toString('hex')
+  if (wine.hasPhoto) throw new Error(`${label(wine)} already has a photo; it is not replaced`)
+  const earlier = has()
+  if (earlier && !same(earlier)) throw new Error(`${label(wine)} already has a different photo stored; it is not replaced`)
   if (dry) return console.log(`DRY RUN, nothing written. Planned: add a ${Math.round(bytes.length / 1024)} KB photo to ${label(wine)}.`)
 
-  const dir = join(ROOT, 'data') // gitignored
-  const sql = join(dir, '.photo.sql')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(sql, statements.join('\n') + '\n')
-  try {
-    execFileSync(join(ROOT, 'node_modules', '.bin', 'wrangler'), ['d1', 'execute', DB, '--remote', '--file', sql, '--yes'], { cwd: ROOT, stdio: 'ignore' })
-  } finally {
-    rmSync(sql, { force: true })
-  }
-  const undo = () => d1(`DELETE FROM photos WHERE id = ${lit(wine.id)} AND updated_at = ${lit(now)}`, true)
-  const stored = has()
-  if (stored?.updated_at !== now || stored.hex.toLowerCase() !== bytes.toString('hex')) {
-    undo()
-    throw new Error('The photo was not stored correctly; nothing changed. Try again.')
-  }
+  // The same photo already there means an earlier run stopped before the last step: just finish it.
+  if (!earlier) upload(wine.id, bytes, now, has, same)
   const rec = wine._rec
   const ts = bump(now, rec.updatedAt)
   if (!apply([{ kind: 'wines', id: wine.id, rev: rec.rev, data: { ...rec.data, id: wine.id, hasPhoto: true, updatedAt: ts }, updatedAt: ts }])) {
-    undo()
-    throw new Error('A device changed this wine at the same time; nothing changed. Try again.')
+    throw new Error('A device changed this wine at the same time. The photo is stored: run the same command again to finish.')
   }
   console.log(`Done: added a photo to ${label(wine)} (${bytes.length} bytes, read back identical). Phones fetch it on their next sync.`)
+}
+
+function upload(id, bytes, now, has, same) {
+  const dir = join(ROOT, 'data') // gitignored
+  const sql = join(dir, `.photo-${randomUUID()}.sql`)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(sql, photoSql(id, bytes, now).join('\n') + '\n')
+  try {
+    execFileSync(join(ROOT, 'node_modules', '.bin', 'wrangler'), ['d1', 'execute', DB, '--remote', '--file', sql, '--yes'], { cwd: ROOT, stdio: 'pipe' })
+    const stored = has()
+    if (stored?.updated_at !== now || !same(stored)) throw new Error('the stored bytes differ from the file')
+  } catch (e) {
+    const why = String(e.stderr || e.stdout || e.message).split('\n').filter((l) => /error|differ/i.test(l)).slice(0, 3).join(' ')
+    try {
+      d1(`DELETE FROM photos WHERE id = ${lit(id)} AND updated_at = ${lit(now)}`, true) // only our own half-written row
+    } catch {
+      /* offline: a leftover partial row is reported by the next run as a different photo */
+    }
+    throw new Error(`The photo was not stored (${why || 'see wrangler login'}). The wine is unchanged; try again.`)
+  } finally {
+    rmSync(sql, { force: true })
+  }
 }
 
 // ---------- CLI ----------

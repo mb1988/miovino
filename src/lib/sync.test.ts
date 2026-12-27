@@ -153,6 +153,17 @@ describe('two devices syncing through the Worker', () => {
     expect((await fetch(`/api/photo/${id}`)).status).toBe(404)
   })
 
+  it('keeps a photo when an older edit, made before the photo existed, arrives late', async () => {
+    const id = 'wine-photo-0002'
+    const push = (updatedAt: number, hasPhoto: boolean) => fetch('/api/sync', { method: 'POST', body: JSON.stringify({ cursor: 0, changes: [{ kind: 'wines', id, updatedAt, deleted: false, data: { producer: 'Gaja', hasPhoto } }] }) })
+    await fetch(`/api/photo/${id}`, { method: 'PUT', body: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) })
+    await push(2000, true)
+    await push(1000, false) // loses last-write-wins
+    expect((await fetch(`/api/photo/${id}`)).status).toBe(200)
+    await push(3000, false) // the photo really was removed
+    expect((await fetch(`/api/photo/${id}`)).status).toBe(404)
+  })
+
   it('syncs wishlist items and their "bought" state', async () => {
     const a = await device()
     const { addWish } = await import('./wishlist')
