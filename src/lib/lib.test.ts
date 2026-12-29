@@ -129,6 +129,14 @@ describe('recommender', () => {
     const ready = suggest(cellar, { type: 'any', occasion: 'any', readyOnly: true }, 2026)
     expect(ready.map((s) => s.wine.id)).not.toContain('w1')
   })
+  it('picks white, not a ready red, for a seafood risotto', () => {
+    const cellar = [
+      mk('red', { drinkFrom: 2020, drinkTo: 2027, peakYear: 2026, grapes: ['Sangiovese'], appellation: 'Chianti Classico' }),
+      mk('white', { type: 'white', grapes: ['Chardonnay'], drinkFrom: 2022, drinkTo: 2030 }),
+    ]
+    for (const dish of ['risotto pescatore', 'Spaghetti alle vongole', 'frutti di mare'])
+      expect(suggest(cellar, { type: 'any', occasion: 'any', readyOnly: true, dish }, 2026)[0].wine.id).toBe('white')
+  })
 })
 
 describe('food pairing', async () => {

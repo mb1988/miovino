@@ -74,7 +74,10 @@ export function suggest(cellar: WineWithBottles[], opts: SuggestOptions, year = 
       reasons.push(t('Around its peak year ({year})', { year: w.peakYear }))
     }
 
-    const wanted = [...new Set([...(opts.food ? [opts.food] : []), ...(opts.dish ? foodsFromText(opts.dish) : [])])]
+    let wanted = [...new Set([...(opts.food ? [opts.food] : []), ...(opts.dish ? foodsFromText(opts.dish) : [])])]
+    // In "risotto pescatore" the fish picks the wine: the risotto alone must not bring in a red.
+    const seafood = wanted.includes('Fish') || wanted.includes('Shellfish')
+    if (seafood) wanted = wanted.filter((f) => f !== 'Pasta / risotto')
     if (wanted.length) {
       const guidePairing = w.external.map((e) => e.pairing ?? '').filter(Boolean).join('; ')
       const suits = wineFoods(w)
@@ -84,7 +87,7 @@ export function suggest(cellar: WineWithBottles[], opts: SuggestOptions, year = 
         const classic = classicPairing(w)
         const foods = hits.map((f) => t(f).toLowerCase()).join(' / ')
         reasons.push(classic ? t('{wine} is a classic match with {foods}', { wine: classic.basis, foods }) : t('Good match with {foods}', { foods }))
-      } else score -= 15
+      } else score -= seafood ? 40 : 15
       if (guidePairing && wanted.some((f) => pairingMentions(guidePairing, f))) {
         score += 10
         reasons.push(t('Guide pairing: {pairing}', { pairing: guidePairing }))
