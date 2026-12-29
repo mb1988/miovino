@@ -58,6 +58,9 @@ export function pairingMentions(text: string, food: Food) {
 
 /** Food families a wine suits: its guide pairing, classic dishes and style rules together. */
 export function wineFoods(w: Pick<Wine, 'producer' | 'name' | 'appellation' | 'region' | 'grapes' | 'type' | 'external'>): Food[] {
+  // Sweet wines are not for savoury dishes, whatever their colour or bubbles.
+  const sweet = w.type === 'dessert' || /\b(moscato|asti|brachetto)\b/.test(normalizeText([w.name, w.appellation, ...w.grapes].join(' ')))
+  if (sweet) return ['Dessert', 'Cheese', 'Aperitif']
   const text = [...w.external.map((e) => e.pairing ?? ''), ...(classicPairing(w)?.dishes ?? [])].join(' ')
   return [...new Set([...foodsFromText(text), ...foodAffinity(w.type, w.grapes, w.region)])]
 }

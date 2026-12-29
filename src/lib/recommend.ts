@@ -87,7 +87,8 @@ export function suggest(cellar: WineWithBottles[], opts: SuggestOptions, year = 
         const classic = classicPairing(w)
         const foods = hits.map((f) => t(f).toLowerCase()).join(' / ')
         reasons.push(classic ? t('{wine} is a classic match with {foods}', { wine: classic.basis, foods }) : t('Good match with {foods}', { foods }))
-      } else score -= seafood ? 40 : 15
+      } else if (seafood) continue // better fewer picks than a red with fish
+      else score -= 15
       if (guidePairing && wanted.some((f) => pairingMentions(guidePairing, f))) {
         score += 10
         reasons.push(t('Guide pairing: {pairing}', { pairing: guidePairing }))
