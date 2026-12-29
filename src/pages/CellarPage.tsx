@@ -212,11 +212,24 @@ export default function CellarPage() {
             {t('♥ Favourites')}
           </Chip>
         </div>
+        {/* Where the bottles are (fridge, outside…), one tap away. */}
+        {facets.locations.length > 1 && (
+          <div className="mt-1.5 flex gap-1.5 overflow-x-auto no-scrollbar" role="group" aria-label={t('Location')}>
+            <Chip active={!location} onClick={() => set('loc', null)}>
+              {t('Everywhere')}
+            </Chip>
+            {facets.locations.map(([l, n]) => (
+              <Chip key={l} active={location === l} onClick={() => set('loc', location === l ? null : l)}>
+                {l} <span className="opacity-80">{n}</span>
+              </Chip>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="mt-2 mb-2 flex flex-wrap items-center justify-between gap-x-2 text-xs text-cream-400">
         <span className="whitespace-nowrap">
-          {plural(list.length, '{n} wine', '{n} wines')} · {plural(list.reduce((s, w) => s + w.inCellar, 0), '{n} bottle', '{n} bottles')}
+          {plural(list.length, '{n} wine', '{n} wines')} · {plural(list.reduce((s, w) => s + (location ? w.bottles.filter((b) => b.status === 'cellar' && b.location === location).length : w.inCellar), 0), '{n} bottle', '{n} bottles')}
         </span>
         <span className="ml-auto flex items-center gap-1 whitespace-nowrap">
         <label className="relative flex min-h-9 items-center gap-1 rounded-full px-2 text-cream-200">

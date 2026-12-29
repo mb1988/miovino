@@ -721,4 +721,5 @@ export const IT: Record<string, string> = {
   Sweet: 'Dolci',
   'Answered by {ai}': 'Risposta di {ai}',
   'The AI took too long to answer. Try again.': 'L’AI ci ha messo troppo a rispondere. Riprova.',
+  Everywhere: 'Ovunque',
 }
