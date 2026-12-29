@@ -1,6 +1,6 @@
 import { BookOpen, Home, MoreHorizontal, Plus, Sparkles } from 'lucide-react'
 import { t } from './lib/i18n'
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigationType } from 'react-router-dom'
 import { cx } from './components/ui'
 import { DemoBanner } from './components/DemoBanner'
@@ -36,8 +36,11 @@ export default function App() {
   const loc = useLocation()
   const navType = useNavigationType()
   // New screens start at the top; back/forward keeps the browser's restored position.
+  // Same screen, new query (a filter tap) stays where you are.
+  const shownPath = useRef(loc.pathname)
   useEffect(() => {
-    if (navType !== 'POP') window.scrollTo(0, 0)
+    if (shownPath.current !== loc.pathname && navType !== 'POP') window.scrollTo(0, 0)
+    shownPath.current = loc.pathname
   }, [loc.pathname, navType])
   const sync = useSync()
   const lang = useLang()

@@ -135,7 +135,12 @@ describe('recommender', () => {
       mk('white', { type: 'white', grapes: ['Chardonnay'], drinkFrom: 2022, drinkTo: 2030 }),
     ]
     for (const dish of ['risotto pescatore', 'Spaghetti alle vongole', 'frutti di mare'])
-      expect(suggest(cellar, { type: 'any', occasion: 'any', readyOnly: true, dish }, 2026)[0].wine.id).toBe('white')
+      expect(suggest(cellar, { type: 'any', occasion: 'any', readyOnly: true, dish }, 2026).map((s) => s.wine.id)).toEqual(['white'])
+  })
+  it('keeps a sweet Moscato away from fish', () => {
+    const sweet = mk('asti', { type: 'sparkling', name: "Moscato d'Asti", grapes: ['Moscato'], drinkFrom: 2025, drinkTo: 2027 })
+    expect(suggest([sweet], { type: 'any', occasion: 'any', readyOnly: true, dish: 'oysters' }, 2026)).toEqual([])
+    expect(suggest([sweet], { type: 'any', occasion: 'any', readyOnly: true, dish: 'torta' }, 2026)).toHaveLength(1)
   })
 })
 

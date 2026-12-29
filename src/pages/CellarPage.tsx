@@ -267,7 +267,7 @@ export default function CellarPage() {
           </button>
         </Empty>
       ) : view === 'cards' ? (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {(allCards ? list : list.slice(0, FIRST_CARDS)).map((w) => (
             <WineCard key={w.id} wine={w} />
           ))}
